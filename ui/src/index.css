@@ -1,0 +1,81 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #000000;
+  --foreground: #FFFFFF;
+  --card: #1F1F1F;
+  --card-foreground: #FFFFFF;
+  --surface: #1F1F1F;
+  --surface-hover: #2A2A2A;
+  --surface-active: #333333;
+  --surface-foreground: #FFFFFF;
+  --primary: #FF9B22;
+  --primary-hover: #E68612;
+  --primary-foreground: #000000;
+  --secondary: #FFFFFF;
+  --secondary-hover: #E5E5E5;
+  --secondary-foreground: #000000;
+  --muted: #262626;
+  --muted-foreground: #8C8C8C;
+  --accent: #FF9B22;
+  --accent-foreground: #000000;
+  --border: #2B2B2B;
+  --border-subtle: #242424;
+  --border-strong: #404040;
+  --input: #2B2B2B;
+  --ring: #FF9B22;
+  --destructive: #D9383A;
+  --destructive-hover: #B92B2D;
+  --destructive-foreground: #FFFFFF;
+  --chart-1: #FF9B22;
+  --chart-2: #FFFFFF;
+  --chart-3: #8C8C8C;
+  --chart-4: #4D4D4D;
+  --chart-grid: #2B2B2B;
+  --chart-axis: #8C8C8C;
+  --radius: 0rem;
+  --sidebar-rail-width: 56px;
+  --card-padding: 20px;
+  --grid-gap: 16px;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+    border-radius: 0px;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: Inter, system-ui, sans-serif;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: "Barlow Condensed", Oswald, Inter, sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 700;
+  }
+}
+
+@layer utilities {
+  .font-heading-condensed {
+    font-family: "Barlow Condensed", Oswald, Inter, sans-serif;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 700;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

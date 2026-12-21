@@ -1,0 +1,35 @@
+appId: com.valounivr.desktop
+productName: Valo Univr
+asar: true
+
+directories:
+  output: release
+
+files:
+  - dist/**/*
+  - package.json
+  - from: ../ui/dist
+    to: ui-dist
+
+extraResources:
+  - from: resources/hub
+    to: hub
+
+linux:
+  target:
+    - AppImage
+  category: Video
+  artifactName: Valo-Univr-${version}-${arch}.${ext}
+
+win:
+  target:
+    - nsis
+    - portable
+
+nsis:
+  artifactName: Valo-Univr-${version}-${arch}-setup.${ext}
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+portable:
+  artifactName: Valo-Univr-${version}-${arch}-portable.${ext}

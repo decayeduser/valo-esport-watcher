@@ -1,0 +1,278 @@
+name: Build and Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-hub:
+    name: Test Hub (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hub/pyproject.toml
+
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg --no-progress -y
+
+      - name: Verify ffmpeg
+        run: ffmpeg -version
+
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+
+      - name: Install hub dependencies
+        run: python -m pip install -e "hub[dev]"
+
+      - name: Run hub tests
+        run: python -m pytest hub/tests -v
+
+  test-ui:
+    name: Test and Build UI
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+
+      - name: Run UI tests
+        run: npm --prefix ui test -- --run
+
+      - name: Typecheck UI
+        run: npm --prefix ui run typecheck
+
+      - name: Build UI
+        run: npm --prefix ui run build
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.os }})
+    needs: [test-hub, test-ui]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: valo-univr-desktop-linux
+            artifact_path: |
+              desktop/release/*.AppImage
+              desktop/release/*.blockmap
+              desktop/release/latest-linux.yml
+          - os: windows-latest
+            artifact_name: valo-univr-desktop-windows
+            artifact_path: |
+              desktop/release/*.exe
+              desktop/release/*.blockmap
+              desktop/release/latest.yml
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: hub/pyproject.toml
+
+      - name: Upgrade pip
+        run: python -m pip install --upgrade pip
+
+      - name: Install hub build dependencies
+        run: python -m pip install -e "hub[dev]"
+
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+
+      - name: Build UI
+        run: npm --prefix ui run build
+
+      - name: Install desktop dependencies
+        run: npm --prefix desktop ci
+
+      - name: Run desktop tests
+        run: npm --prefix desktop test -- --run
+
+      - name: Build desktop main process
+        run: npm --prefix desktop run build
+
+      - name: Bundle Python hub binary
+        run: python scripts/build_hub_binary.py
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: desktop
+        run: npx electron-builder --linux AppImage --publish never
+
+      - name: Package Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: desktop
+        run: npx electron-builder --win nsis portable --publish never
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_path }}
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android APK
+    needs: [test-ui]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-34 build-tools;34.0.0 platform-tools"
+
+      - name: Install UI dependencies
+        run: npm --prefix ui ci
+
+      - name: Build UI
+        run: npm --prefix ui run build
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Sync Capacitor Android project
+        working-directory: mobile
+        env:
+          CI: "true"
+        run: npx cap sync android
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x mobile/android/gradlew
+
+      - name: Test and build debug APK
+        working-directory: mobile/android
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: valo-univr-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: Check Android release signing secrets
+        id: signing
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          HAS_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_ALIAS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build unsigned release APK
+        if: github.event_name == 'push' && steps.signing.outputs.enabled == 'true'
+        working-directory: mobile/android
+        run: ./gradlew :app:assembleRelease
+
+      - name: Sign and verify release APK
+        if: github.event_name == 'push' && steps.signing.outputs.enabled == 'true'
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?ANDROID_HOME or ANDROID_SDK_ROOT must be set}}"
+          BUILD_TOOLS="$SDK_ROOT/build-tools/34.0.0"
+          KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          UNSIGNED_APK="mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="$RUNNER_TEMP/app-release-aligned.apk"
+          SIGNED_APK="mobile/android/app/build/outputs/apk/release/app-release.apk"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify "$SIGNED_APK"
+          rm -f "$ALIGNED_APK"
+
+      - name: Upload signed release APK
+        if: github.event_name == 'push' && steps.signing.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: valo-univr-android-release
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Remove temporary keystore
+        if: always() && github.event_name == 'push' && steps.signing.outputs.enabled == 'true'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.keystore"

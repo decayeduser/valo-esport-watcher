@@ -1,0 +1,209 @@
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Wifi } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+import type { PairInfoResponse } from "@/types/models";
+
+export interface QrPairingCardProps {
+  pairInfo: PairInfoResponse;
+  className?: string;
+}
+
+export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
+  const [copiedField, setCopiedField] = useState<"url" | "pin" | "qr" | null>(
+    null,
+  );
+  const timerRef = useRef<number | null>(null);
+
+  const lanUrl = `http://${pairInfo.host}:${pairInfo.port}`;
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async (field: "url" | "pin" | "qr", value: string) => {
+    if (!navigator.clipboard?.writeText) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopiedField(null);
+        timerRef.current = null;
+      }, 2000);
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+  };
+
+  return (
+    <Card className={cn("rounded-none border border-border bg-card", className)}>
+      <CardHeader className="border-b border-border pb-4">
+        <div className="flex items-center gap-2 text-primary">
+          <Wifi className="h-4 w-4" />
+          <span className="font-heading text-xs font-bold uppercase tracking-wider">
+            Local Network Sync
+          </span>
+        </div>
+        <CardTitle className="text-xl">Wi-Fi Sync &amp; Pairing</CardTitle>
+        <CardDescription>
+          Copy the QR payload and paste it in the Android companion app on the
+          same Wi-Fi network, or use mDNS discovery and the 6-digit PIN.
+        </CardDescription>
+      </CardHeader>
+
+      <CardContent className="space-y-5 pt-5">
+        <div className="flex flex-col items-center justify-center border border-border bg-background p-5">
+          <div
+            data-qr-code
+            className="inline-flex border border-border bg-background p-3"
+          >
+            <QRCodeSVG
+              value={pairInfo.qr_payload}
+              size={192}
+              marginSize={4}
+              bgColor="#000000"
+              fgColor="#FFFFFF"
+              level="M"
+            />
+          </div>
+          <p className="mt-3 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
+            {pairInfo.hub_name}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => handleCopy("qr", pairInfo.qr_payload)}
+            className={cn(
+              "mt-3 h-8 rounded-none border px-3 text-xs",
+              copiedField === "qr"
+                ? "border-primary bg-surface text-primary hover:bg-surface-hover"
+                : "border-border bg-surface text-foreground hover:bg-surface-hover",
+            )}
+          >
+            {copiedField === "qr" ? (
+              <>
+                <Check className="h-3.5 w-3.5" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                <span>Copy QR Payload</span>
+              </>
+            )}
+          </Button>
+        </div>
+
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Hub Name
+            </span>
+            <div className="border border-border bg-background px-3 py-2 font-mono text-sm text-foreground">
+              {pairInfo.hub_name}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              LAN URL
+            </span>
+            <div className="flex items-stretch gap-2">
+              <div className="flex min-w-0 flex-1 items-center overflow-x-auto border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground">
+                {lanUrl}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleCopy("url", lanUrl)}
+                className={cn(
+                  "h-auto shrink-0 rounded-none border px-3 text-xs",
+                  copiedField === "url"
+                    ? "border-primary bg-surface text-primary hover:bg-surface-hover"
+                    : "border-border bg-surface text-foreground hover:bg-surface-hover",
+                )}
+              >
+                {copiedField === "url" ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy URL</span>
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              6-Digit Pairing PIN
+            </span>
+            <div className="flex items-stretch gap-2">
+              <div className="flex flex-1 items-center border border-border bg-background px-3 py-2 font-mono text-2xl font-bold tracking-[0.25em] tabular-nums text-primary">
+                {pairInfo.pin}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleCopy("pin", pairInfo.pin)}
+                className={cn(
+                  "h-auto shrink-0 rounded-none border px-3 text-xs",
+                  copiedField === "pin"
+                    ? "border-primary bg-surface text-primary hover:bg-surface-hover"
+                    : "border-border bg-surface text-foreground hover:bg-surface-hover",
+                )}
+              >
+                {copiedField === "pin" ? (
+                  <>
+                    <Check className="h-3.5 w-3.5" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy PIN</span>
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        <div className="border border-border bg-background p-3 text-xs leading-relaxed text-muted-foreground">
+          <p className="font-semibold uppercase tracking-wider text-foreground">
+            Firewall Note
+          </p>
+          <p className="mt-1 tabular-nums">
+            Allow inbound TCP port {pairInfo.port} on Private or Local networks
+            in Windows Defender Firewall or Linux ufw/firewalld so your phone
+            can reach this PC Hub.
+          </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
