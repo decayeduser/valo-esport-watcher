@@ -424,7 +424,9 @@ class DownloadWorker:
             cmd.extend(["--ffmpeg-location", str(Path(ffmpeg).parent)])
         node_bin = resolve_tool_path("node")
         if node_bin is not None:
-            cmd.extend(["--js-runtimes", f"node:{node_bin}"])
+            cmd.extend(
+                ["--js-runtimes", f"node:{node_bin}", "--remote-components", "ejs:github"]
+            )
         if section is not None:
             cmd.extend(["--download-sections", f"*{section}"])
         cmd.extend(["-o", output_template, "--", canonical_url])
