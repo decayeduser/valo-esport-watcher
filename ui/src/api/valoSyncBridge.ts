@@ -49,6 +49,7 @@ export interface ValoSyncNativePlugin {
     timeoutMs?: number;
   }): Promise<{ hubs: Array<{ host: string; port: number; name: string }> }>;
   getAppVersion(): Promise<{ versionCode: number; versionName: string }>;
+  openWifiSettings?(): Promise<{ opened: boolean }>;
   downloadAndInstallApk(options: {
     url: string;
     token: string;

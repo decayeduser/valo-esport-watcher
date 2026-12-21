@@ -23,6 +23,7 @@ import type {
 } from "@/types/models";
 
 export const DEFAULT_HUB_BASE_URL = "http://127.0.0.1:8742";
+export const HUB_URL_STORAGE_KEY = "valo_univr_hub_base_url";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -38,6 +39,53 @@ export class ApiError extends Error {
 
 function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "");
+}
+
+function parseValidatedHubUrl(raw: string): string {
+  const trimmed = raw.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Hub URL must start with http:// or https://.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Hub URL must start with http:// or https://.");
+  }
+  if (!parsed.hostname) {
+    throw new Error("Hub URL must include a valid host.");
+  }
+  return normalizeBaseUrl(parsed.origin + parsed.pathname);
+}
+
+function readStoredHubBaseUrl(): string | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(HUB_URL_STORAGE_KEY);
+    if (!raw || !raw.trim()) {
+      return null;
+    }
+    return parseValidatedHubUrl(raw);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredHubBaseUrl(url: string | null): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return;
+    }
+    if (url === null) {
+      window.localStorage.removeItem(HUB_URL_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(HUB_URL_STORAGE_KEY, url);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
 }
 
 function buildCatalogQuery(params?: CatalogQueryParams): string {
@@ -83,18 +131,50 @@ function extractErrorDetail(body: unknown, fallback: string): string {
 
 export class PcHttpAdapter implements PlatformAdapter {
   readonly runtime = "pc" as const;
+  private readonly explicitBaseUrl: string | null;
   private resolvedBaseUrl: string | null;
   private baseUrlPromise: Promise<string> | null = null;
   private readonly fetchImpl?: typeof fetch;
 
   constructor(baseUrl?: string, fetchImpl?: typeof fetch) {
-    this.resolvedBaseUrl = baseUrl ? normalizeBaseUrl(baseUrl) : null;
+    this.explicitBaseUrl = baseUrl ? normalizeBaseUrl(baseUrl) : null;
+    this.resolvedBaseUrl = this.explicitBaseUrl;
     this.fetchImpl = fetchImpl;
+  }
+
+  getCustomBaseUrl(): string | null {
+    if (this.explicitBaseUrl !== null) {
+      return null;
+    }
+    return readStoredHubBaseUrl();
+  }
+
+  setCustomBaseUrl(rawUrl: string | null): string {
+    if (rawUrl === null || !rawUrl.trim()) {
+      writeStoredHubBaseUrl(null);
+      this.resolvedBaseUrl = this.explicitBaseUrl;
+      this.baseUrlPromise = null;
+      return this.explicitBaseUrl ?? DEFAULT_HUB_BASE_URL;
+    }
+    const normalized = parseValidatedHubUrl(rawUrl);
+    writeStoredHubBaseUrl(normalized);
+    this.resolvedBaseUrl = normalized;
+    this.baseUrlPromise = null;
+    return normalized;
+  }
+
+  getCurrentBaseUrl(): Promise<string> {
+    return this.getBaseUrl();
   }
 
   private async getBaseUrl(): Promise<string> {
     if (this.resolvedBaseUrl !== null) {
       return this.resolvedBaseUrl;
+    }
+    const storedOverride = readStoredHubBaseUrl();
+    if (storedOverride !== null) {
+      this.resolvedBaseUrl = storedOverride;
+      return storedOverride;
     }
     if (!this.baseUrlPromise) {
       this.baseUrlPromise = (async () => {

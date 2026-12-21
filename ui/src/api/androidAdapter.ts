@@ -887,6 +887,14 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
     await this.plugin.cancelSync();
   }
 
+  async openWifiSettings(): Promise<boolean> {
+    if (typeof this.plugin.openWifiSettings !== "function") {
+      return false;
+    }
+    const result = await this.plugin.openWifiSettings();
+    return Boolean(result?.opened);
+  }
+
   onSyncProgress(
     listener: (event: SyncProgressEvent) => void,
   ): Promise<{ remove: () => Promise<void> }> {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Lock, Shield } from "lucide-react";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { useAdapter } from "@/api/AdapterContext";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { MatchDetails } from "@/components/MatchDetails";
 import { SeriesQueue } from "@/components/SeriesQueue";
 import { VideoPlayer } from "@/components/VideoPlayer";
@@ -264,20 +265,10 @@ export function WatchPage() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-none border border-destructive bg-card p-4 text-sm text-foreground"
-        >
-          <span>{error}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setReloadNonce((n) => n + 1)}
-          >
-            Retry
-          </Button>
-        </div>
+        <ConnectionErrorPrompt
+          error={error}
+          onRetry={() => setReloadNonce((n) => n + 1)}
+        />
       )}
 
       {showInitialLoading && (
@@ -421,14 +412,7 @@ export function SeriesDetailPage() {
         </Link>
       </div>
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-none border border-destructive bg-card p-4 text-sm text-foreground"
-        >
-          {error}
-        </div>
-      )}
+      {error && <ConnectionErrorPrompt error={error} />}
 
       {loading && !error && (
         <div

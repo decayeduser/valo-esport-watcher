@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import { Search } from "lucide-react";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,14 +71,7 @@ export function VlrSearchPanel({
           </div>
         </form>
 
-        {error && (
-          <div
-            role="alert"
-            className="border border-destructive bg-background p-3 text-sm text-foreground"
-          >
-            {error}
-          </div>
-        )}
+        {error && <ConnectionErrorPrompt error={error} />}
 
         {items && (
           <div className="space-y-2">

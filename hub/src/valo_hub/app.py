@@ -104,7 +104,18 @@ def create_app(
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        allow_private_network=True,
     )
+
+    @app.middleware("http")
+    async def allow_private_network_access(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        if (
+            request.headers.get("access-control-request-private-network", "").lower() == "true"
+            and "access-control-allow-private-network" not in response.headers
+        ):
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
 
     app.include_router(catalog_router)
     app.include_router(ingest_router)

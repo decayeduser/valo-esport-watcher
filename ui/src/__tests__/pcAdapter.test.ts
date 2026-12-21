@@ -19,11 +19,13 @@ describe("PcHttpAdapter", () => {
     fetchMock.mockReset();
     vi.stubGlobal("fetch", fetchMock);
     delete window.valoDesktop;
+    window.localStorage.clear();
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     delete window.valoDesktop;
+    window.localStorage.clear();
   });
 
   it("passes spoiler_shield flag and formats video/thumbnail URLs cleanly", async () => {
@@ -326,6 +328,54 @@ describe("PcHttpAdapter", () => {
     await expect(adapter.getHealth()).resolves.toMatchObject({ status: "ok" });
     expect(getHubBaseUrl).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:9876/api/health");
+  });
+
+  it("supports persisting and clearing a custom Hub URL override", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: "ok",
+          version: "0.1.0",
+          hub_name: "pc",
+          yt_dlp_version: null,
+          ffmpeg_version: null,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: "ok",
+          version: "0.1.0",
+          hub_name: "pc",
+          yt_dlp_version: null,
+          ffmpeg_version: null,
+        }),
+      );
+
+    const adapter = new PcHttpAdapter();
+    expect(adapter.getCustomBaseUrl()).toBeNull();
+    expect(await adapter.getCurrentBaseUrl()).toBe("http://127.0.0.1:8742");
+
+    expect(() => adapter.setCustomBaseUrl("ftp://127.0.0.1:8742")).toThrow(
+      /http:\/\/ or https:\/\//i,
+    );
+
+    const saved = adapter.setCustomBaseUrl("http://192.168.1.55:9000/");
+    expect(saved).toBe("http://192.168.1.55:9000");
+    expect(adapter.getCustomBaseUrl()).toBe("http://192.168.1.55:9000");
+    expect(await adapter.getCurrentBaseUrl()).toBe("http://192.168.1.55:9000");
+
+    await adapter.getHealth();
+    expect(fetchMock.mock.calls[0][0]).toBe("http://192.168.1.55:9000/api/health");
+
+    // New adapter instance reads the persisted custom URL automatically
+    const second = new PcHttpAdapter();
+    expect(second.getCustomBaseUrl()).toBe("http://192.168.1.55:9000");
+
+    // Resetting clears the custom URL back to default
+    adapter.setCustomBaseUrl(null);
+    expect(adapter.getCustomBaseUrl()).toBeNull();
+    await adapter.getHealth();
+    expect(fetchMock.mock.calls[1][0]).toBe("http://127.0.0.1:8742/api/health");
   });
 });
 

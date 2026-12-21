@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  AlertTriangle,
   Check,
   Download,
   HardDrive,
@@ -23,6 +22,7 @@ import type {
   StorageStats,
 } from "@/api/androidAdapter";
 import type { SyncProgressEvent } from "@/api/valoSyncBridge";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -121,6 +121,7 @@ export function SyncPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const manualHostInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveSelectiveMode: SelectiveMode = spoilerShield
     ? "series"
@@ -495,6 +496,61 @@ export function SyncPage() {
     }
   };
 
+  const handleCheckConnection = async () => {
+    if (!androidAdapter) return;
+    setError(null);
+    setNotice(null);
+    setBusyAction("check-connection");
+    try {
+      await androidAdapter.getHealth();
+      setConnected(true);
+      setNotice("Connected to PC Hub.");
+      await refreshState(false);
+    } catch (err) {
+      setConnected(false);
+      setError(
+        err instanceof Error ? err.message : "Failed to reach PC Hub.",
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenPairingSettings = () => {
+    const activePairing = snapshot?.pairing;
+    if (activePairing) {
+      if (!manualHost.trim()) {
+        setManualHost(activePairing.host);
+      }
+      if (!manualPort.trim() || manualPort === "8742") {
+        setManualPort(String(activePairing.port));
+      }
+    }
+    const input = manualHostInputRef.current;
+    if (input) {
+      if (typeof input.scrollIntoView === "function") {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+      input.focus();
+    }
+  };
+
+  const handleOpenWifiSettings = async () => {
+    if (!androidAdapter) return;
+    try {
+      const opened = await androidAdapter.openWifiSettings();
+      if (!opened) {
+        setNotice(
+          "Open Android Wi-Fi settings and connect to the same network as your PC.",
+        );
+      }
+    } catch {
+      setNotice(
+        "Open Android Wi-Fi settings and connect to the same network as your PC.",
+      );
+    }
+  };
+
   const toggleSeriesSelection = (seriesId: string) => {
     setSelectedSeriesIds((prev) =>
       prev.includes(seriesId)
@@ -549,13 +605,13 @@ export function SyncPage() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="flex items-start gap-2.5 border border-destructive bg-card p-3.5 text-sm text-foreground"
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-          <span>{error}</span>
-        </div>
+        <ConnectionErrorPrompt
+          error={error}
+          runtime="android"
+          onOpenConnectionSettings={handleOpenPairingSettings}
+          onOpenWifiSettings={() => void handleOpenWifiSettings()}
+          onRetry={pairing ? () => void handleCheckConnection() : undefined}
+        />
       )}
 
       {notice && !error && (
@@ -605,7 +661,8 @@ export function SyncPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={() => void refreshState(true)}
+                  disabled={busyAction === "check-connection"}
+                  onClick={() => void handleCheckConnection()}
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
                   <span>Check Connection</span>
@@ -697,6 +754,7 @@ export function SyncPage() {
                       Host
                     </label>
                     <Input
+                      ref={manualHostInputRef}
                       id="sync-manual-host"
                       type="text"
                       placeholder="192.168.1.44"

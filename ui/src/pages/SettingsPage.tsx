@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { FolderOpen, RefreshCw, Server } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { FolderOpen, Link2, RefreshCw, Server } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { useAdapter } from "@/api/AdapterContext";
+import { DEFAULT_HUB_BASE_URL, PcHttpAdapter } from "@/api/pcAdapter";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { QrPairingCard } from "@/components/QrPairingCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +14,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { extractErrorMessage } from "@/lib/catalog";
+import { Input } from "@/components/ui/input";
+import { extractErrorMessage, isNetworkFetchError } from "@/lib/catalog";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/store/useAppStore";
 import type {
@@ -46,6 +50,9 @@ function readDataDir(health: HealthResponse | null): string {
 export function SettingsPage() {
   const adapter = useAdapter();
   const runtime = useAppStore((s) => s.runtime);
+  const location = useLocation();
+  const pcAdapter = adapter instanceof PcHttpAdapter ? adapter : null;
+  const hubUrlInputRef = useRef<HTMLInputElement | null>(null);
 
   const [form, setForm] = useState<SettingsFormState | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
@@ -60,7 +67,41 @@ export function SettingsPage() {
   const [pairInfo, setPairInfo] = useState<PairInfoResponse | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
 
+  const [hubUrlInput, setHubUrlInput] = useState<string>(DEFAULT_HUB_BASE_URL);
+  const [hubUrlError, setHubUrlError] = useState<string | null>(null);
+  const [hubUrlNotice, setHubUrlNotice] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!pcAdapter) return;
+    let cancelled = false;
+    void pcAdapter
+      .getCurrentBaseUrl()
+      .then((current) => {
+        if (!cancelled) {
+          setHubUrlInput(current);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHubUrlInput(DEFAULT_HUB_BASE_URL);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pcAdapter]);
+
+  useEffect(() => {
+    const focusParam = new URLSearchParams(location.search).get("focus");
+    if (
+      (focusParam === "hub-connection" || location.hash === "#hub-connection") &&
+      hubUrlInputRef.current
+    ) {
+      hubUrlInputRef.current.focus();
+    }
+  }, [location.hash, location.search]);
 
   const applySettings = (settings: PublicSettings) => {
     setForm({
@@ -141,10 +182,48 @@ export function SettingsPage() {
     }
   };
 
+  const focusHubUrlInput = () => {
+    const input = hubUrlInputRef.current;
+    if (!input) return;
+    if (typeof input.scrollIntoView === "function") {
+      input.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    input.focus();
+  };
+
+  const handleSaveHubUrl = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!pcAdapter) return;
+    setHubUrlError(null);
+    setHubUrlNotice(null);
+    try {
+      const normalized = pcAdapter.setCustomBaseUrl(hubUrlInput);
+      setHubUrlInput(normalized);
+      setHubUrlNotice(`Connected target updated to ${normalized}.`);
+      await loadAll();
+    } catch (err) {
+      setHubUrlError(extractErrorMessage(err));
+    }
+  };
+
+  const handleResetHubUrl = async () => {
+    if (!pcAdapter) return;
+    setHubUrlError(null);
+    setHubUrlNotice(null);
+    const fallback = pcAdapter.setCustomBaseUrl(null);
+    setHubUrlInput(fallback);
+    setHubUrlNotice(`Reset Hub URL to ${fallback}.`);
+    await loadAll();
+  };
+
   const isHubOnline = Boolean(health && health.status === "ok" && !healthError);
   const canOpenDataFolder =
     typeof window !== "undefined" &&
     typeof window.valoDesktop?.openDataFolder === "function";
+  const connectionFailure =
+    [settingsError, healthError, pairError].find((err) =>
+      isNetworkFetchError(err),
+    ) ?? null;
 
   return (
     <div className="space-y-6">
@@ -172,6 +251,17 @@ export function SettingsPage() {
         </Button>
       </div>
 
+      {connectionFailure && (
+        <ConnectionErrorPrompt
+          error={connectionFailure}
+          runtime={runtime}
+          onRetry={() => void loadAll()}
+          onOpenConnectionSettings={
+            runtime === "pc" && pcAdapter ? focusHubUrlInput : undefined
+          }
+        />
+      )}
+
       <div
         className={cn(
           "grid grid-cols-1 gap-6",
@@ -184,6 +274,85 @@ export function SettingsPage() {
             runtime === "pc" ? "lg:col-span-7" : undefined,
           )}
         >
+          {/* Hub Connection Card (PC) */}
+          {runtime === "pc" && pcAdapter && (
+            <Card id="hub-connection">
+              <CardHeader className="border-b border-border pb-4">
+                <div className="flex items-center gap-2 text-primary">
+                  <Link2 className="h-4 w-4" />
+                  <span className="font-heading text-xs font-bold uppercase tracking-wider">
+                    Connection
+                  </span>
+                </div>
+                <CardTitle className="text-xl">Hub Connection</CardTitle>
+                <CardDescription>
+                  Point the web UI to your running local PC Hub address and
+                  port.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="pt-5">
+                <form
+                  onSubmit={(e) => void handleSaveHubUrl(e)}
+                  className="space-y-4"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="setting-hub-url"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                    >
+                      Hub URL
+                    </label>
+                    <Input
+                      ref={hubUrlInputRef}
+                      id="setting-hub-url"
+                      type="text"
+                      placeholder={DEFAULT_HUB_BASE_URL}
+                      className="font-mono tabular-nums"
+                      value={hubUrlInput}
+                      onChange={(e) => {
+                        setHubUrlError(null);
+                        setHubUrlNotice(null);
+                        setHubUrlInput(e.target.value);
+                      }}
+                    />
+                  </div>
+
+                  {hubUrlError && (
+                    <div
+                      role="alert"
+                      className="border border-destructive bg-background p-3 text-sm text-foreground"
+                    >
+                      {hubUrlError}
+                    </div>
+                  )}
+
+                  {hubUrlNotice && !hubUrlError && (
+                    <div
+                      role="status"
+                      className="border border-primary bg-background p-3 text-xs text-foreground"
+                    >
+                      {hubUrlNotice}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button type="submit" className="rounded-none">
+                      Save &amp; Reconnect
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleResetHubUrl()}
+                      className="rounded-none"
+                    >
+                      Reset Default
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Preferences Card */}
           <Card>
             <CardHeader className="border-b border-border pb-4">

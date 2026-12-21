@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Shield } from "lucide-react";
 import { useAdapter } from "@/api/AdapterContext";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { MapFeedCard, SeriesFeedCard } from "@/components/FeedCard";
 import { FilterBar } from "@/components/FilterBar";
 import { Button } from "@/components/ui/button";
@@ -129,20 +130,10 @@ export function FeedPage() {
       <FilterBar tournamentSuggestions={tournamentSuggestions} />
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-none border border-destructive bg-card p-4 text-sm text-foreground"
-        >
-          <span>{error}</span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setReloadNonce((n) => n + 1)}
-          >
-            Retry
-          </Button>
-        </div>
+        <ConnectionErrorPrompt
+          error={error}
+          onRetry={() => setReloadNonce((n) => n + 1)}
+        />
       )}
 
       {showLoading && (

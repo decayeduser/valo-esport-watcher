@@ -583,3 +583,29 @@ def test_lifespan_stops_worker_if_startup_fails_after_worker_start(monkeypatch, 
             pass
 
     assert stop_calls == 1
+
+
+def test_cors_private_network_access_preflight_and_response(hub_env):
+    preflight = hub_env.client.options(
+        "/api/pair/pin",
+        headers={
+            "Origin": "https://localhost",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == "https://localhost"
+    assert preflight.headers.get("access-control-allow-private-network") == "true"
+
+    health = hub_env.client.get(
+        "/api/health",
+        headers={
+            "Origin": "http://localhost",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert health.status_code == 200
+    assert health.headers.get("access-control-allow-origin") == "http://localhost"
+    assert health.headers.get("access-control-allow-private-network") == "true"

@@ -1,4 +1,5 @@
 import { AlertTriangle, Eye, RefreshCw } from "lucide-react";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -57,12 +58,7 @@ export function IngestJobsPanel({
       </CardHeader>
       <CardContent className="space-y-3 pt-5">
         {error && (
-          <div
-            role="alert"
-            className="border border-destructive bg-background p-3 text-xs text-foreground"
-          >
-            {error}
-          </div>
+          <ConnectionErrorPrompt error={error} onRetry={onRefresh} />
         )}
 
         {jobs.length === 0 ? (

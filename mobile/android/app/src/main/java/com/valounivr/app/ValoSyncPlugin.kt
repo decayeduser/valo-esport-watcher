@@ -366,6 +366,30 @@ class ValoSyncPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun openWifiSettings(call: PluginCall) {
+        val intent = Intent(Settings.ACTION_WIFI_SETTINGS)
+        val hostActivity = activity
+        if (hostActivity != null) {
+            hostActivity.runOnUiThread {
+                try {
+                    hostActivity.startActivity(intent)
+                    call.resolve(JSObject().put("opened", true))
+                } catch (e: Exception) {
+                    call.reject("Unable to open Wi-Fi settings: ${e.message}", e)
+                }
+            }
+            return
+        }
+        try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.applicationContext.startActivity(intent)
+            call.resolve(JSObject().put("opened", true))
+        } catch (e: Exception) {
+            call.reject("Unable to open Wi-Fi settings: ${e.message}", e)
+        }
+    }
+
+    @PluginMethod
     fun discoverHubs(call: PluginCall) {
         val requestedTimeout = call.getInt("timeoutMs", DEFAULT_DISCOVERY_TIMEOUT_MS)
             ?: DEFAULT_DISCOVERY_TIMEOUT_MS

@@ -1,0 +1,145 @@
+import { AlertTriangle, RefreshCw, Settings, Wifi } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { isNetworkFetchError } from "@/lib/catalog";
+import { useAppStore } from "@/store/useAppStore";
+import type { AppRuntime } from "@/types/models";
+
+export interface ConnectionErrorPromptProps {
+  error: string | null;
+  runtime?: AppRuntime;
+  onRetry?: () => void;
+  onOpenConnectionSettings?: () => void;
+  onOpenWifiSettings?: () => void;
+  settingsHref?: string;
+}
+
+export function ConnectionErrorPrompt({
+  error,
+  runtime,
+  onRetry,
+  onOpenConnectionSettings,
+  onOpenWifiSettings,
+  settingsHref,
+}: ConnectionErrorPromptProps) {
+  const storeRuntime = useAppStore((s) => s.runtime);
+  const activeRuntime = runtime ?? storeRuntime;
+
+  if (!error) {
+    return null;
+  }
+
+  const isConnectionFailure = isNetworkFetchError(error);
+
+  if (!isConnectionFailure) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-none border border-destructive bg-card p-4 text-sm text-foreground"
+      >
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <span>{error}</span>
+        </div>
+        {onRetry && (
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  const targetHref =
+    settingsHref ??
+    (activeRuntime === "android" ? "/sync" : "/settings?focus=hub-connection");
+
+  return (
+    <div
+      role="alert"
+      className="space-y-4 rounded-none border border-destructive bg-card p-4 text-sm text-foreground"
+    >
+      <div className="flex items-start gap-3">
+        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
+        <div className="min-w-0 space-y-1.5">
+          <p className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
+            Cannot reach PC Hub
+          </p>
+          {activeRuntime === "android" ? (
+            <p className="text-sm text-muted-foreground">
+              Verify your phone and PC are on the same Wi-Fi network, the PC Hub
+              is running, your PC firewall allows TCP port{" "}
+              <span className="font-mono tabular-nums text-foreground">8742</span>
+              , and the Host IP and Port in Pairing Settings match your PC.
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Start the local Hub server (
+              <span className="font-mono text-foreground">valo-hub</span>) or
+              update the Hub URL and port in Settings to match your running Hub.
+            </p>
+          )}
+          <p className="font-mono text-xs text-muted-foreground">
+            Details: {error}
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2.5">
+        {onOpenConnectionSettings ? (
+          <Button
+            type="button"
+            size="sm"
+            onClick={onOpenConnectionSettings}
+            className="rounded-none"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>
+              {activeRuntime === "android"
+                ? "Change Pairing Settings"
+                : "Change Hub Settings"}
+            </span>
+          </Button>
+        ) : (
+          <Button asChild size="sm" className="rounded-none">
+            <Link to={targetHref}>
+              <Settings className="h-3.5 w-3.5" />
+              <span>
+                {activeRuntime === "android"
+                  ? "Open Sync Settings"
+                  : "Change Hub Settings"}
+              </span>
+            </Link>
+          </Button>
+        )}
+
+        {activeRuntime === "android" && onOpenWifiSettings && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenWifiSettings}
+            className="rounded-none"
+          >
+            <Wifi className="h-3.5 w-3.5" />
+            <span>Open Wi-Fi Settings</span>
+          </Button>
+        )}
+
+        {onRetry && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRetry}
+            className="rounded-none"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Retry</span>
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}

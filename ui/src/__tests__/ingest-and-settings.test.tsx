@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdapterProvider } from "@/api/AdapterContext";
 import type { PlatformAdapter } from "@/api/adapter";
 import { AppShell } from "@/components/AppShell";
+import { FeedPage } from "@/pages/FeedPage";
 import { IngestPage } from "@/pages/IngestPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { PcHttpAdapter } from "@/api/pcAdapter";
 import { useAppStore } from "@/store/useAppStore";
 import type {
   AppRuntime,
@@ -698,4 +700,83 @@ describe("IngestPage and SettingsPage", () => {
     expect(screen.queryByText(/13\s*[–-]\s*9/)).not.toBeInTheDocument();
     expect(screen.queryByText(/loading match preview/i)).not.toBeInTheDocument();
   }, 15000);
+
+  it("prompts the user to change Hub settings when FeedPage hits Failed to fetch", async () => {
+    const user = userEvent.setup();
+    const adapter = createMockAdapter({
+      getFeed: vi.fn().mockRejectedValue(new TypeError("Failed to fetch")),
+    });
+
+    render(
+      <AdapterProvider adapter={adapter}>
+        <MemoryRouter initialEntries={["/"]}>
+          <AppShell>
+            <Routes>
+              <Route path="/" element={<FeedPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+            </Routes>
+          </AppShell>
+        </MemoryRouter>
+      </AdapterProvider>,
+    );
+
+    expect(await screen.findByText(/cannot reach pc hub/i)).toBeVisible();
+    const settingsLink = screen.getByRole("link", {
+      name: /change hub settings/i,
+    });
+    expect(settingsLink).toBeVisible();
+    expect(document.body.textContent ?? "").not.toContain("!");
+
+    await user.click(settingsLink);
+    expect(
+      await screen.findByRole("heading", { name: /^settings$/i }),
+    ).toBeVisible();
+  });
+
+  it("lets the user update the PC Hub URL from SettingsPage and reconnect after Failed to fetch", async () => {
+    window.localStorage.clear();
+    const user = userEvent.setup();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.startsWith("http://127.0.0.1:8742")) {
+        throw new TypeError("Failed to fetch");
+      }
+      if (url.endsWith("/api/settings")) {
+        return new Response(JSON.stringify(DEFAULT_SETTINGS), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/health")) {
+        return new Response(JSON.stringify(DEFAULT_HEALTH), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/pair/info")) {
+        return new Response(JSON.stringify(DEFAULT_PAIR_INFO), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const adapter = new PcHttpAdapter(undefined, fetchMock);
+    renderPage(adapter, "/settings");
+
+    expect(await screen.findByText(/cannot reach pc hub/i)).toBeVisible();
+
+    const hubUrlInput = screen.getByLabelText(/hub url/i);
+    await user.clear(hubUrlInput);
+    await user.type(hubUrlInput, "http://127.0.0.1:8799");
+    await user.click(
+      screen.getByRole("button", { name: /save & reconnect/i }),
+    );
+
+    expect(await screen.findByText("482910")).toBeVisible();
+    expect(screen.queryByText(/cannot reach pc hub/i)).not.toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toContain("!");
+    window.localStorage.clear();
+  });
 });

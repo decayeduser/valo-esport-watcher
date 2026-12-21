@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { HardDriveUpload, Search, Shield } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAdapter } from "@/api/AdapterContext";
+import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { BlindPreviewCard } from "@/components/ingest/BlindPreviewCard";
 import { CuratorEditorForm } from "@/components/ingest/CuratorEditorForm";
 import { IngestJobsPanel } from "@/components/ingest/IngestJobsPanel";
@@ -599,12 +600,7 @@ export function IngestPage() {
               )}
 
               {previewError && (
-                <div
-                  role="alert"
-                  className="border border-destructive bg-card p-4 text-sm text-foreground"
-                >
-                  {previewError}
-                </div>
+                <ConnectionErrorPrompt error={previewError} />
               )}
 
               {commitNotice && (

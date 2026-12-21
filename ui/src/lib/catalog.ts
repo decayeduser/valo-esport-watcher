@@ -98,3 +98,37 @@ export function extractErrorMessage(error: unknown): string {
   }
   return "Request failed. Check Hub connection and try again.";
 }
+
+const NETWORK_ERROR_PATTERNS = [
+  /failed to fetch/i,
+  /networkerror/i,
+  /network request failed/i,
+  /load failed/i,
+  /fetch failed/i,
+  /err_connection_/i,
+  /err_network/i,
+  /err_internet_disconnected/i,
+  /err_address_unreachable/i,
+  /econnrefused/i,
+  /the operation was aborted/i,
+  /signal is aborted/i,
+  /timed out/i,
+];
+
+export function isNetworkFetchError(error: unknown): boolean {
+  if (!error) return false;
+  if (error instanceof Error) {
+    if (error.name === "AbortError") {
+      return true;
+    }
+    const msg = error.message || "";
+    if (NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(msg))) {
+      return true;
+    }
+    return false;
+  }
+  if (typeof error === "string") {
+    return NETWORK_ERROR_PATTERNS.some((pattern) => pattern.test(error));
+  }
+  return false;
+}

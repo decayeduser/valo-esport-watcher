@@ -1083,4 +1083,60 @@ describe("SyncPage", () => {
       ),
     ).toBeVisible();
   });
+
+  it("prompts to change pairing or Wi-Fi settings when SyncPage hits Failed to fetch", async () => {
+    const fake = createFakePlugin({
+      catalogJson: JSON.stringify({
+        version: 1,
+        last_sync_at: null,
+        pairing: { host: "192.168.1.44", port: 8742, token: "tok", hub_name: "VALO-DESK" },
+        settings: {
+          mobile_quality: "720p_mobile",
+          pc_max_height: "1080",
+          spoiler_shield_default: true,
+          hide_duration_in_spoiler: true,
+          hub_port: 8742,
+        },
+        series: {},
+        map_videos: {},
+        player_stats: {},
+        watch_progress: {},
+        synced_offloaded: [],
+        latest_apk: null,
+      }),
+    });
+    const openWifiSettings = vi.fn(async () => ({ opened: true }));
+    fake.plugin.openWifiSettings = openWifiSettings;
+
+    const adapter = new AndroidBridgeAdapter({
+      plugin: fake.plugin,
+      fetchImpl: vi.fn(async () => {
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch,
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderSyncPage(adapter);
+
+    const syncAllBtn = await screen.findByRole("button", { name: /sync all new/i });
+    await user.click(syncAllBtn);
+
+    expect(await screen.findByText(/cannot reach pc hub/i)).toBeVisible();
+    const changePairingBtn = screen.getByRole("button", {
+      name: /change pairing settings/i,
+    });
+    const wifiSettingsBtn = screen.getByRole("button", {
+      name: /open wi-fi settings/i,
+    });
+
+    await user.click(changePairingBtn);
+    const hostInput = screen.getByLabelText(/host/i);
+    expect(hostInput).toHaveValue("192.168.1.44");
+    expect(hostInput).toHaveFocus();
+
+    await user.click(wifiSettingsBtn);
+    expect(openWifiSettings).toHaveBeenCalledTimes(1);
+
+    expect(container.textContent ?? "").not.toContain("!");
+  });
 });
