@@ -259,6 +259,8 @@ export interface VlrPreviewMap {
   team_b_atk_score: number | null;
   team_b_def_score: number | null;
   youtube_vod_urls: string[];
+  suggested_youtube_url?: string | null;
+  suggested_youtube_section?: string | null;
   youtube_candidates: YouTubeCandidate[];
   player_stats: PlayerStatItem[];
 }

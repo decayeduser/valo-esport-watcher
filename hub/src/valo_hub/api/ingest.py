@@ -290,6 +290,34 @@ async def preview_vlr_match(
     maps_out: list[dict[str, Any]] = []
     for scraped_map in scraped.maps:
         ranked = await _find_ranked_candidates(scraped, scraped_map)
+        candidates_out = [asdict(c) for c in ranked]
+        if scraped_map.suggested_youtube_url and is_allowed_youtube_url(
+            scraped_map.suggested_youtube_url
+        ):
+            try:
+                vlr_vid = validate_youtube_url(scraped_map.suggested_youtube_url)
+                vlr_canonical = f"https://www.youtube.com/watch?v={vlr_vid}"
+                if not any(c.get("video_id") == vlr_vid for c in candidates_out):
+                    candidates_out.insert(
+                        0,
+                        asdict(
+                            YouTubeCandidate(
+                                video_id=vlr_vid,
+                                url=vlr_canonical,
+                                title=(
+                                    f"{scraped.title} - Map {scraped_map.map_number} "
+                                    f"{scraped_map.map_name} (VLR.gg YouTube VOD)"
+                                ),
+                                channel="VLR.gg Verified VOD",
+                                duration_sec=scraped_map.duration_sec,
+                                score=0.98,
+                                is_full_broadcast_warning=False,
+                                thumbnail_url=None,
+                            )
+                        ),
+                    )
+            except ValueError:
+                pass
         maps_out.append(
             {
                 "map_number": scraped_map.map_number,
@@ -303,7 +331,9 @@ async def preview_vlr_match(
                 "youtube_vod_urls": [
                     u for u in scraped_map.youtube_vod_urls if is_allowed_youtube_url(u)
                 ],
-                "youtube_candidates": [asdict(c) for c in ranked],
+                "suggested_youtube_url": scraped_map.suggested_youtube_url,
+                "suggested_youtube_section": scraped_map.suggested_youtube_section,
+                "youtube_candidates": candidates_out,
                 "player_stats": [asdict(ps) for ps in scraped_map.player_stats],
             }
         )
@@ -386,18 +416,40 @@ async def blind_start_vlr_ingest(
         ):
             continue
 
-        ranked = await _find_ranked_candidates(scraped, scraped_map)
-        best = ranked[0] if ranked else None
+        chosen_url: str | None = None
+        chosen_video_id: str | None = None
+        chosen_section: str | None = None
 
-        if _is_high_confidence_candidate(best):
-            assert best is not None
-            video_id = validate_youtube_url(best.url)
+        if scraped_map.suggested_youtube_url and is_allowed_youtube_url(
+            scraped_map.suggested_youtube_url
+        ):
+            try:
+                chosen_video_id = validate_youtube_url(scraped_map.suggested_youtube_url)
+                chosen_section = validate_youtube_section(
+                    scraped_map.suggested_youtube_section
+                )
+                chosen_url = f"https://www.youtube.com/watch?v={chosen_video_id}"
+            except ValueError:
+                chosen_url = None
+                chosen_video_id = None
+                chosen_section = None
+
+        if chosen_url is None:
+            ranked = await _find_ranked_candidates(scraped, scraped_map)
+            best = ranked[0] if ranked else None
+            if _is_high_confidence_candidate(best):
+                assert best is not None
+                chosen_video_id = validate_youtube_url(best.url)
+                chosen_url = best.url
+                chosen_section = None
+
+        if chosen_url is not None and chosen_video_id is not None:
             if existing is not None:
                 map_row = repo.update_map_media(
                     existing["id"],
-                    youtube_url=best.url,
-                    youtube_video_id=video_id,
-                    youtube_section=None,
+                    youtube_url=chosen_url,
+                    youtube_video_id=chosen_video_id,
+                    youtube_section=chosen_section,
                     status="queued",
                     error_message=None,
                 )
@@ -415,8 +467,9 @@ async def blind_start_vlr_ingest(
                         "team_a_def_score": scraped_map.team_a_def_score,
                         "team_b_atk_score": scraped_map.team_b_atk_score,
                         "team_b_def_score": scraped_map.team_b_def_score,
-                        "youtube_url": best.url,
-                        "youtube_video_id": video_id,
+                        "youtube_url": chosen_url,
+                        "youtube_video_id": chosen_video_id,
+                        "youtube_section": chosen_section,
                         "status": "queued",
                     }
                 )

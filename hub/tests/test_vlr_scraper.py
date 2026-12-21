@@ -449,3 +449,189 @@ def test_parse_match_html_vod_unplayed_and_multi_map_labels():
     assert series.maps[0].youtube_vod_urls == expected
     assert series.maps[1].youtube_vod_urls == expected
 
+
+def test_parse_match_html_2026_ovw_grid_and_sm_vod_timestamps():
+    html = """
+    <html><body>
+      <div class="wf-card match-header">
+        <a class="match-header-event">
+          <div>
+            <div style="font-weight: 700;">Valorant Champions 2026</div>
+            <div class="match-header-event-series">Playoffs: Grand Final</div>
+          </div>
+        </a>
+        <div class="match-header-date">
+          <div class="moment-tz-convert" data-utc-ts="2026-10-18 09:00:00">October 18, 2026</div>
+        </div>
+        <div class="match-header-vs">
+          <a class="match-header-link mod-1"><div class="wf-title-med">LOUD</div></a>
+          <div class="match-header-vs-score">
+            <div class="match-header-vs-note">final</div>
+            <div class="js-spoiler">
+              <span class="match-header-vs-score-winner">2</span>
+              <span class="match-header-vs-score-colon">:</span>
+              <span class="match-header-vs-score-loser">0</span>
+            </div>
+            <div class="match-header-vs-note">Bo3</div>
+          </div>
+          <a class="match-header-link mod-2"><div class="wf-title-med">Team Vitality</div></a>
+        </div>
+      </div>
+
+      <div class="sm-vods match-streams-container mod-fill">
+        <div class="sm-vod mod-embed" data-site="twitch">
+          <div class="sm-body" data-site-id="99999" data-embed-site="twitch" data-embed-start="100">Full match</div>
+          <a class="sm-ext" href="https://www.twitch.tv/videos/99999?t=1m40s"></a>
+        </div>
+        <div class="sm-vod mod-embed" data-site="youtube">
+          <div class="sm-body" data-site-id="QnBTE-UVpX4" data-embed-site="youtube" data-embed-start="115">
+            <span class="sm-vod-num">1</span><span class="sm-vod-name">Summit</span>
+          </div>
+          <a class="sm-ext" href="https://youtu.be/QnBTE-UVpX4?t=115"></a>
+        </div>
+        <div class="sm-vod mod-embed" data-site="youtube">
+          <div class="sm-body" data-site-id="QnBTE-UVpX4" data-embed-site="youtube" data-embed-start="3400">
+            <span class="sm-vod-num">2</span><span class="sm-vod-name">Lotus</span>
+          </div>
+          <a class="sm-ext" href="https://youtu.be/QnBTE-UVpX4?t=3400"></a>
+        </div>
+      </div>
+
+      <div class="vm-stats">
+        <div class="vm-stats-gamesnav">
+          <div class="vm-stats-gamesnav-item" data-game-id="all">All Maps</div>
+          <div class="vm-stats-gamesnav-item" data-game-id="301">1 Summit</div>
+          <div class="vm-stats-gamesnav-item" data-game-id="302">2 Lotus</div>
+        </div>
+        <div class="vm-stats-container">
+          <div class="vm-stats-game" data-game-id="301">
+            <div class="vm-stats-game-header">
+              <div class="team"><div class="score mod-win">13</div><div><div class="team-name">LOUD</div><span class="mod-t">7</span> / <span class="mod-ct">6</span></div></div>
+              <div class="map">
+                <div class="map-name"><span>Summit <span class="picked mod-1">PICK</span></span></div>
+                <div class="map-duration">53:35</div>
+              </div>
+              <div class="team mod-right"><div><div class="team-name">Team Vitality</div><span class="mod-ct">5</span> / <span class="mod-t">4</span></div><div class="score">9</div></div>
+            </div>
+            <div class="ovw-table">
+              <div class="ovw-row"><div class="ovw-cell">Header</div></div>
+              <div class="ovw-row">
+                <div class="ovw-cell mod-player"><div class="ovw-player"><a href="/player/1/p1"><div class="ovw-player-name text-of">cauanzin</div><div class="ovw-player-tag ge-text-light">LOUD</div></a></div></div>
+                <div class="ovw-cell mod-agents"><div class="ovw-agents"><span class="stats-sq"><img src="/img/sova.png" alt="sova" title="Sova"></span></div></div>
+                <div class="ovw-cell" data-col="rating2"><span class="stats-sq"><span class="side mod-both">1.35</span><span class="side mod-t">1.40</span><span class="side mod-ct">1.30</span></span></div>
+                <div class="ovw-cell" data-col="acs"><span class="stats-sq"><span class="side mod-both">265</span></span></div>
+                <div class="ovw-cell mod-kda"><span class="stats-sq mod-kda"><span class="ovw-kda-stat" data-col="kills"><span class="side mod-both">21</span></span><span class="ovw-kda-stat" data-col="deaths"><span class="side mod-both">13</span></span><span class="ovw-kda-stat" data-col="assists"><span class="side mod-both">7</span></span></span></div>
+                <div class="ovw-cell" data-col="kd-diff"><span class="stats-sq"><span class="side mod-both">+8</span></span></div>
+                <div class="ovw-cell" data-col="kast"><span class="stats-sq"><span class="side mod-both">82%</span></span></div>
+                <div class="ovw-cell" data-col="adr"><span class="stats-sq"><span class="side mod-both">174</span></span></div>
+                <div class="ovw-cell" data-col="hsp"><span class="stats-sq"><span class="side mod-both">29%</span></span></div>
+                <div class="ovw-cell" data-col="fb"><span class="stats-sq"><span class="side mod-both">4</span></span></div>
+                <div class="ovw-cell" data-col="fd"><span class="stats-sq"><span class="side mod-both">2</span></span></div>
+              </div>
+            </div>
+            <div class="ovw-table">
+              <div class="ovw-row"><div class="ovw-cell">Header</div></div>
+              <div class="ovw-row">
+                <div class="ovw-cell mod-player"><div class="ovw-player"><a href="/player/2/p2"><div class="ovw-player-name text-of">Derke</div><div class="ovw-player-tag ge-text-light">VIT</div></a></div></div>
+                <div class="ovw-cell mod-agents"><div class="ovw-agents"><span class="stats-sq"><img src="/img/neon.png" alt="neon" title="Neon"></span></div></div>
+                <div class="ovw-cell" data-col="rating2"><span class="stats-sq"><span class="side mod-both">0.95</span></span></div>
+                <div class="ovw-cell" data-col="acs"><span class="stats-sq"><span class="side mod-both">210</span></span></div>
+                <div class="ovw-cell mod-kda"><span class="stats-sq mod-kda"><span class="ovw-kda-stat" data-col="kills"><span class="side mod-both">16</span></span><span class="ovw-kda-stat" data-col="deaths"><span class="side mod-both">18</span></span><span class="ovw-kda-stat" data-col="assists"><span class="side mod-both">3</span></span></span></div>
+                <div class="ovw-cell" data-col="kd-diff"><span class="stats-sq"><span class="side mod-both">-2</span></span></div>
+                <div class="ovw-cell" data-col="kast"><span class="stats-sq"><span class="side mod-both">64%</span></span></div>
+                <div class="ovw-cell" data-col="adr"><span class="stats-sq"><span class="side mod-both">141</span></span></div>
+                <div class="ovw-cell" data-col="hsp"><span class="stats-sq"><span class="side mod-both">25%</span></span></div>
+                <div class="ovw-cell" data-col="fb"><span class="stats-sq"><span class="side mod-both">3</span></span></div>
+                <div class="ovw-cell" data-col="fd"><span class="stats-sq"><span class="side mod-both">5</span></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="vm-stats-game" data-game-id="302">
+            <div class="vm-stats-game-header">
+              <div class="team"><div class="score mod-win">13</div><div><div class="team-name">LOUD</div></div></div>
+              <div class="map">
+                <div class="map-name"><span>Lotus</span></div>
+                <div class="map-duration">49:13</div>
+              </div>
+              <div class="team mod-right"><div><div class="team-name">Team Vitality</div></div><div class="score">10</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    series = parse_match_html(html, "https://www.vlr.gg/754737/loud-vs-team-vitality-gf")
+    assert series.team_a_tag == "LOUD"
+    assert series.team_b_tag == "VIT"
+    assert len(series.maps) == 2
+
+    m1, m2 = series.maps
+    assert m1.map_name == "Summit"
+    assert m1.duration_sec == 53 * 60 + 35
+    assert m1.suggested_youtube_url == "https://www.youtube.com/watch?v=QnBTE-UVpX4"
+    assert m1.suggested_youtube_section == "00:01:55-00:56:40"
+    assert all("twitch.tv" not in u for u in m1.youtube_vod_urls)
+    assert len(m1.player_stats) == 2
+    assert m1.player_stats[0].player_name == "cauanzin"
+    assert m1.player_stats[0].agent_name == "Sova"
+    assert m1.player_stats[0].rating == 1.35
+    assert m1.player_stats[0].acs == 265
+    assert m1.player_stats[0].kills == 21
+    assert m1.player_stats[0].deaths == 13
+    assert m1.player_stats[0].assists == 7
+    assert m1.player_stats[0].kd_diff == 8
+    assert m1.player_stats[0].kast_pct == 82
+    assert m1.player_stats[0].adr == 174
+    assert m1.player_stats[0].hs_pct == 29
+    assert m1.player_stats[0].first_kills == 4
+    assert m1.player_stats[0].first_deaths == 2
+    assert m1.player_stats[1].team_side == "B"
+    assert m1.player_stats[1].player_name == "Derke"
+    assert m1.player_stats[1].agent_name == "Neon"
+
+    assert m2.map_name == "Lotus"
+    assert m2.duration_sec == 49 * 60 + 13
+    assert m2.suggested_youtube_url == "https://www.youtube.com/watch?v=QnBTE-UVpX4"
+    assert m2.suggested_youtube_section == "00:56:40-01:48:53"
+
+
+async def test_search_vlr_2026_follows_sr_row_team_and_event_pages():
+    sr_html = """
+    <html><body>
+      <a class="sr-row" href="/team/2593/fnatic">FNATIC 255 matches played</a>
+    </body></html>
+    """
+    team_matches_html = """
+    <html><body>
+      <a href="/803556/sentinels-vs-fnatic-sen-city-classic-2026-sf" class="wf-card fc-flex m-item">
+        <div class="m-item-event"><div>SEN City Classic 26</div> SF</div>
+        <div class="m-item-team"><span class="m-item-team-name">FNATIC</span></div>
+        <div class="m-item-team mod-right"><span class="m-item-team-name">Sentinels</span></div>
+        <div class="m-item-date"><div>2026/12/20</div> 11:00 pm</div>
+      </a>
+    </body></html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/search/" and "type=matches" in str(request.url):
+            return httpx.Response(200, text="<html><body>empty</body></html>")
+        if path == "/search/":
+            return httpx.Response(200, text=sr_html)
+        if path.startswith("/team/matches/2593/fnatic"):
+            return httpx.Response(200, text=team_matches_html)
+        if path == "/matches/results":
+            return httpx.Response(200, text="<html><body></body></html>")
+        return httpx.Response(404, text="not found")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport) as client:
+        results = await search_vlr("Fnatic", client=client)
+
+    assert len(results) == 1
+    assert results[0].vlr_match_id == "803556"
+    assert results[0].team_a_name == "FNATIC"
+    assert results[0].team_b_name == "Sentinels"
+    assert results[0].tournament == "SEN City Classic 26"
+    assert results[0].match_date == "2026-12-20"
+

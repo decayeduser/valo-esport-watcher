@@ -22,6 +22,7 @@ export const VALORANT_MAPS: readonly string[] = [
   "Lotus",
   "Pearl",
   "Split",
+  "Summit",
   "Sunset",
 ];
 

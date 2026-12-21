@@ -154,7 +154,10 @@ export function buildEditableSeries(
     veto_text: preview.veto_text ?? "",
     maps: preview.maps.map((mapItem) => {
       const initialUrl =
-        mapItem.youtube_candidates[0]?.url ?? mapItem.youtube_vod_urls[0] ?? "";
+        mapItem.suggested_youtube_url ??
+        mapItem.youtube_candidates[0]?.url ??
+        mapItem.youtube_vod_urls[0] ??
+        "";
       return {
         map_number: mapItem.map_number,
         map_name: mapItem.map_name,
@@ -177,7 +180,7 @@ export function buildEditableSeries(
             ? String(mapItem.team_b_def_score)
             : "",
         youtube_url: initialUrl,
-        youtube_section: "",
+        youtube_section: mapItem.suggested_youtube_section ?? "",
         skip: false,
         youtube_candidates: mapItem.youtube_candidates,
         player_stats: mapItem.player_stats.map((ps) => ({ ...ps })),
