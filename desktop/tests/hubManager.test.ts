@@ -545,6 +545,24 @@ describe("HubManager", () => {
     expect(winDev.command).toBe(
       "C:\\repo\\hub\\.venv\\Scripts\\python.exe",
     );
+
+    const withParent = resolveHubCommand({
+      isPackaged: true,
+      platform: "linux",
+      resourcesPath: "/opt/valo/resources",
+      hubDir: "/repo/hub",
+      host: "0.0.0.0",
+      port: 8742,
+      parentPid: 12345,
+    });
+    expect(withParent.args).toEqual([
+      "--host",
+      "0.0.0.0",
+      "--port",
+      "8742",
+      "--parent-pid",
+      "12345",
+    ]);
   });
 });
 

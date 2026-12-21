@@ -36,6 +36,7 @@ export interface ResolveHubCommandOptions {
   hubDir: string;
   host: string;
   port: number;
+  parentPid?: number;
 }
 
 export interface ResolvedHubCommand {
@@ -47,11 +48,16 @@ export function resolveHubCommand(
   options: ResolveHubCommandOptions,
 ): ResolvedHubCommand {
   const pathImpl = options.platform === "win32" ? path.win32 : path.posix;
+  const parentArgs =
+    typeof options.parentPid === "number" && options.parentPid > 0
+      ? ["--parent-pid", String(options.parentPid)]
+      : [];
+
   if (options.isPackaged) {
     const exeName = options.platform === "win32" ? "valo-hub.exe" : "valo-hub";
     return {
       command: pathImpl.join(options.resourcesPath, "hub", exeName),
-      args: ["--host", options.host, "--port", String(options.port)],
+      args: ["--host", options.host, "--port", String(options.port), ...parentArgs],
     };
   }
 
@@ -70,6 +76,7 @@ export function resolveHubCommand(
       options.host,
       "--port",
       String(options.port),
+      ...parentArgs,
     ],
   };
 }
@@ -381,6 +388,7 @@ export class HubManager {
             hubDir,
             host: bindHost,
             port,
+            parentPid: process.pid,
           });
 
     const spawnCwd =

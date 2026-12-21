@@ -4,8 +4,11 @@ from collections import deque
 from collections.abc import Callable
 import json
 import logging
+from pathlib import Path
+import platform
 import re
 import secrets
+import shutil
 import socket
 import threading
 import time
@@ -13,7 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
-from zeroconf import Error as ZeroconfError, ServiceInfo, Zeroconf
+from zeroconf import Error as ZeroconfError, NonUniqueNameException, ServiceInfo, Zeroconf
 
 from valo_hub import __version__
 from valo_hub.api.auth import require_loopback_only
@@ -21,6 +24,8 @@ from valo_hub.api.auth import require_loopback_only
 logger = logging.getLogger(__name__)
 
 SERVICE_TYPE = "_valounivr._tcp.local."
+DISCOVERY_UDP_PORT = 8743
+DISCOVERY_MAGIC = b"VALO_UNIVR_DISCOVER"
 
 router = APIRouter(prefix="/api/pair", tags=["pairing"])
 
@@ -32,7 +37,14 @@ class PinPairRequest(BaseModel):
 def detect_lan_ip() -> str:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        for target in (("10.255.255.255", 1), ("8.8.8.8", 80)):
+        # Query default internet route first so Wi-Fi/Ethernet LAN takes priority
+        # over virtual bridges or 10.x.x.x tunnels; fall back for offline LANs.
+        for target in (
+            ("8.8.8.8", 80),
+            ("1.1.1.1", 80),
+            ("192.168.1.1", 80),
+            ("10.255.255.255", 1),
+        ):
             try:
                 sock.connect(target)
                 ip = sock.getsockname()[0]
@@ -45,30 +57,118 @@ def detect_lan_ip() -> str:
         sock.close()
 
 
+def detect_firewall_info(port: int) -> tuple[bool | None, str]:
+    safe_port = int(port)
+    system = platform.system().lower()
+    if system == "windows":
+        cmd = (
+            'netsh advfirewall firewall add rule name="Valo Univr Hub" '
+            f"dir=in action=allow protocol=TCP localport={safe_port} && "
+            'netsh advfirewall firewall add rule name="Valo Univr Discovery" '
+            f"dir=in action=allow protocol=UDP localport={DISCOVERY_UDP_PORT}"
+        )
+        return None, cmd
+
+    if system == "linux":
+        ufw_conf = Path("/etc/ufw/ufw.conf")
+        ufw_active: bool | None = None
+        if ufw_conf.is_file():
+            try:
+                content = ufw_conf.read_text(encoding="utf-8", errors="ignore")
+                for line in content.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("ENABLED="):
+                        ufw_active = stripped.split("=", 1)[1].strip().lower() == "yes"
+                        break
+            except OSError:
+                ufw_active = None
+
+        if ufw_active is True:
+            return (
+                True,
+                f"sudo ufw allow {safe_port}/tcp && sudo ufw allow {DISCOVERY_UDP_PORT}/udp",
+            )
+
+        if Path("/run/firewalld").exists():
+            return (
+                True,
+                f"sudo firewall-cmd --add-port={safe_port}/tcp --add-port={DISCOVERY_UDP_PORT}/udp --permanent && sudo firewall-cmd --reload",
+            )
+
+        if ufw_active is False:
+            return (
+                False,
+                f"sudo ufw allow {safe_port}/tcp && sudo ufw allow {DISCOVERY_UDP_PORT}/udp",
+            )
+
+        if shutil.which("ufw"):
+            return (
+                None,
+                f"sudo ufw allow {safe_port}/tcp && sudo ufw allow {DISCOVERY_UDP_PORT}/udp",
+            )
+        if shutil.which("firewall-cmd"):
+            return (
+                None,
+                f"sudo firewall-cmd --add-port={safe_port}/tcp --add-port={DISCOVERY_UDP_PORT}/udp --permanent && sudo firewall-cmd --reload",
+            )
+        return (
+            None,
+            f"sudo ufw allow {safe_port}/tcp && sudo ufw allow {DISCOVERY_UDP_PORT}/udp",
+        )
+
+    return None, f"Allow inbound TCP port {safe_port} and UDP port {DISCOVERY_UDP_PORT}"
+
+
 def _sanitize_dns_label(raw: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9-]+", "-", raw.strip()).strip("-")
     return (cleaned[:48] or "valo-univr-hub").strip("-") or "valo-univr-hub"
 
 
 class MdnsBroadcaster:
-    def __init__(self, port: int, hub_name: str) -> None:
+    def __init__(
+        self,
+        port: int,
+        hub_name: str,
+        *,
+        refresh_interval_sec: float = 5.0,
+    ) -> None:
         self.port = int(port)
         self.hub_name = hub_name
+        self.refresh_interval_sec = max(0.05, float(refresh_interval_sec))
         self._zeroconf: Zeroconf | None = None
         self._info: ServiceInfo | None = None
+        self._registered_ip: str | None = None
+        self._stop_event = threading.Event()
+        self._monitor_thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
-    def start(self) -> None:
-        with self._lock:
-            if self._zeroconf is not None:
-                return
-            zc: Zeroconf | None = None
+    def _register_for_ip_locked(self, ip: str) -> None:
+        zc: Zeroconf | None = None
+        try:
+            label = _sanitize_dns_label(self.hub_name)
+            info = ServiceInfo(
+                type_=SERVICE_TYPE,
+                name=f"{label}.{SERVICE_TYPE}",
+                addresses=[socket.inet_aton(ip)],
+                port=self.port,
+                properties={
+                    "name": self.hub_name,
+                    "version": __version__,
+                    "api": "/api/health",
+                },
+                server=f"{label}.local.",
+            )
+            zc = Zeroconf()
             try:
-                ip = detect_lan_ip()
-                label = _sanitize_dns_label(self.hub_name)
+                try:
+                    zc.register_service(info, allow_name_change=True)
+                except TypeError:
+                    zc.register_service(info)
+            except NonUniqueNameException:
+                unique_label = _sanitize_dns_label(f"{label}-{self.port}")
                 info = ServiceInfo(
                     type_=SERVICE_TYPE,
-                    name=f"{label}.{SERVICE_TYPE}",
+                    name=f"{unique_label}.{SERVICE_TYPE}",
                     addresses=[socket.inet_aton(ip)],
                     port=self.port,
                     properties={
@@ -76,34 +176,42 @@ class MdnsBroadcaster:
                         "version": __version__,
                         "api": "/api/health",
                     },
-                    server=f"{label}.local.",
+                    server=f"{unique_label}.local.",
                 )
-                zc = Zeroconf()
-                zc.register_service(info)
-                self._zeroconf = zc
-                self._info = info
-                logger.info(
-                    "Registered mDNS service %s at %s:%d",
-                    info.name,
-                    ip,
-                    self.port,
-                )
-            except (OSError, RuntimeError, ZeroconfError) as exc:
-                logger.warning("mDNS advertisement disabled (registration failed): %s", exc)
-                if zc is not None:
-                    try:
-                        zc.close()
-                    except (OSError, RuntimeError, ZeroconfError):
-                        pass
-                self._zeroconf = None
-                self._info = None
-
-    def stop(self) -> None:
-        with self._lock:
-            zc = self._zeroconf
-            info = self._info
+                try:
+                    zc.register_service(info, allow_name_change=True)
+                except TypeError:
+                    zc.register_service(info)
+            self._zeroconf = zc
+            self._info = info
+            self._registered_ip = ip
+            logger.info(
+                "Registered mDNS service %s at %s:%d",
+                info.name,
+                ip,
+                self.port,
+            )
+        except (OSError, RuntimeError, ZeroconfError) as exc:
+            logger.warning("mDNS advertisement disabled (registration failed): %s", exc)
+            if zc is not None:
+                try:
+                    zc.close()
+                except (OSError, RuntimeError, ZeroconfError):
+                    pass
             self._zeroconf = None
             self._info = None
+            self._registered_ip = None
+
+    def _teardown_locked(self) -> tuple[Zeroconf | None, ServiceInfo | None]:
+        zc = self._zeroconf
+        info = self._info
+        self._zeroconf = None
+        self._info = None
+        self._registered_ip = None
+        return zc, info
+
+    @staticmethod
+    def _close_zeroconf(zc: Zeroconf | None, info: ServiceInfo | None) -> None:
         if zc is None:
             return
         try:
@@ -117,6 +225,159 @@ class MdnsBroadcaster:
             except (OSError, RuntimeError, ZeroconfError) as exc:
                 logger.warning("mDNS close warning: %s", exc)
 
+    def refresh_if_ip_changed(self) -> bool:
+        current_ip = detect_lan_ip()
+        old_zc: Zeroconf | None = None
+        old_info: ServiceInfo | None = None
+        with self._lock:
+            if self._stop_event.is_set():
+                return False
+            if self._zeroconf is not None and self._registered_ip == current_ip:
+                return False
+            old_zc, old_info = self._teardown_locked()
+        self._close_zeroconf(old_zc, old_info)
+        with self._lock:
+            if self._stop_event.is_set():
+                return False
+            self._register_for_ip_locked(current_ip)
+            return self._zeroconf is not None
+
+    def _monitor_loop(self) -> None:
+        while not self._stop_event.wait(self.refresh_interval_sec):
+            try:
+                self.refresh_if_ip_changed()
+            except Exception as exc:
+                logger.warning("mDNS refresh check failed: %s", exc)
+
+    def start(self) -> None:
+        with self._lock:
+            if self._zeroconf is not None:
+                return
+            self._stop_event.clear()
+            ip = detect_lan_ip()
+            self._register_for_ip_locked(ip)
+            if self._monitor_thread is None or not self._monitor_thread.is_alive():
+                thread = threading.Thread(
+                    target=self._monitor_loop,
+                    name="valo-mdns-monitor",
+                    daemon=True,
+                )
+                self._monitor_thread = thread
+                thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            zc, info = self._teardown_locked()
+            thread = self._monitor_thread
+            self._monitor_thread = None
+        self._close_zeroconf(zc, info)
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
+
+class LanDiscoveryResponder:
+    """Lightweight UDP broadcast responder so Android finds the Hub even when mDNS multicast fails."""
+
+    def __init__(
+        self,
+        hub_port: int,
+        hub_name: str,
+        *,
+        listen_port: int = DISCOVERY_UDP_PORT,
+        ip_provider: Callable[[], str] = detect_lan_ip,
+    ) -> None:
+        self.hub_port = int(hub_port)
+        self.hub_name = hub_name
+        self.listen_port = int(listen_port)
+        self._ip_provider = ip_provider
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+        self.bound_port: int | None = None
+
+    def start(self) -> None:
+        with self._lock:
+            if self._sock is not None:
+                return
+            self._stop_event.clear()
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_REUSEPORT"):
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                    except OSError:
+                        pass
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.bind(("0.0.0.0", self.listen_port))
+                sock.settimeout(0.5)
+                self._sock = sock
+                self.bound_port = int(sock.getsockname()[1])
+                thread = threading.Thread(
+                    target=self._serve_loop,
+                    args=(sock,),
+                    name="valo-udp-discovery",
+                    daemon=True,
+                )
+                self._thread = thread
+                thread.start()
+                logger.info(
+                    "UDP LAN discovery listening on 0.0.0.0:%d for hub port %d",
+                    self.bound_port,
+                    self.hub_port,
+                )
+            except OSError as exc:
+                logger.warning("UDP LAN discovery disabled: %s", exc)
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                self._sock = None
+                self.bound_port = None
+
+    def _serve_loop(self, sock: socket.socket) -> None:
+        while not self._stop_event.is_set():
+            try:
+                data, addr = sock.recvfrom(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not data or not data.strip().startswith(DISCOVERY_MAGIC):
+                continue
+            payload = json.dumps(
+                {
+                    "app": "valo-univr",
+                    "name": self.hub_name,
+                    "host": self._ip_provider(),
+                    "port": self.hub_port,
+                    "version": __version__,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            try:
+                sock.sendto(payload, addr)
+            except OSError:
+                continue
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            sock = self._sock
+            thread = self._thread
+            self._sock = None
+            self._thread = None
+            self.bound_port = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
 
 def build_pair_info(
     host: str,
@@ -124,13 +385,16 @@ def build_pair_info(
     token: str,
     pin: str,
     hub_name: str,
+    *,
+    firewall_active: bool | None = None,
+    firewall_command: str | None = None,
 ) -> dict[str, Any]:
     qr_payload = json.dumps(
         {"host": host, "port": int(port), "token": token, "name": hub_name},
         separators=(",", ":"),
         sort_keys=True,
     )
-    return {
+    info: dict[str, Any] = {
         "host": host,
         "port": int(port),
         "token": token,
@@ -138,6 +402,10 @@ def build_pair_info(
         "hub_name": hub_name,
         "qr_payload": qr_payload,
     }
+    if firewall_command is not None:
+        info["firewall_active"] = firewall_active
+        info["firewall_command"] = firewall_command
+    return info
 
 
 class PinRateLimiter:
@@ -184,12 +452,15 @@ async def get_pair_info(request: Request) -> dict[str, Any]:
     )
     host = detect_lan_ip()
     hub_name = socket.gethostname()
+    firewall_active, firewall_command = detect_firewall_info(port)
     return build_pair_info(
         host=host,
         port=port,
         token=settings.get("pair_token", ""),
         pin=settings.get("pair_pin", ""),
         hub_name=hub_name,
+        firewall_active=firewall_active,
+        firewall_command=firewall_command,
     )
 
 

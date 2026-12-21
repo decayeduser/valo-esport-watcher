@@ -41,8 +41,8 @@ import type {
 } from "@/types/models";
 
 const TOKEN_HEADER = "X-ValoUnivr-Token";
-const DEFAULT_HEALTH_TIMEOUT_MS = 3000;
-const APK_CHECK_TIMEOUT_MS = 5000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 6000;
+const APK_CHECK_TIMEOUT_MS = 8000;
 
 const FORMAT_SLOTS: Record<SeriesFormat, number> = {
   BO1: 1,
@@ -611,8 +611,35 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
     init: RequestInit = {},
     timeoutMs = 15000,
   ): Promise<Response> {
+    if (!this.fetchImpl && typeof this.plugin.hubRequest === "function") {
+      const headersRecord: Record<string, string> = {};
+      if (init.headers) {
+        const hdrs = new Headers(init.headers);
+        hdrs.forEach((value, key) => {
+          headersRecord[key] = value;
+        });
+      }
+      const res = await this.plugin.hubRequest({
+        url,
+        method: init.method ?? "GET",
+        headers: headersRecord,
+        body: typeof init.body === "string" ? init.body : undefined,
+        timeoutMs,
+      });
+      const responseBody =
+        res.status === 204 || res.status === 304 ? null : (res.body ?? "");
+      return new Response(responseBody, {
+        status: res.status,
+        statusText: res.statusText || "",
+      });
+    }
+
     const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     try {
       const mergedInit: RequestInit = {
         ...init,
@@ -621,6 +648,27 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
       return this.fetchImpl
         ? await this.fetchImpl.call(globalThis, url, mergedInit)
         : await globalThis.fetch(url, mergedInit);
+    } catch (err) {
+      const isAbort =
+        timedOut ||
+        (err instanceof Error &&
+          (err.name === "AbortError" ||
+            /signal is aborted|operation was aborted/i.test(err.message)));
+      if (isAbort) {
+        let origin = url;
+        let port = "8742";
+        try {
+          const parsed = new URL(url);
+          origin = parsed.origin;
+          port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+        } catch {
+          // Keep raw URL fallback.
+        }
+        throw new Error(
+          `Timed out connecting to ${origin}. Check that your PC firewall allows TCP port ${port} and both devices are on the same Wi-Fi.`,
+        );
+      }
+      throw err;
     } finally {
       globalThis.clearTimeout(timer);
     }

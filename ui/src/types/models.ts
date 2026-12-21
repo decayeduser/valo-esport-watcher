@@ -431,6 +431,8 @@ export interface PairInfoResponse {
   pin: string;
   hub_name: string;
   qr_payload: string;
+  firewall_active?: boolean | null;
+  firewall_command?: string | null;
 }
 
 export interface HealthResponse {

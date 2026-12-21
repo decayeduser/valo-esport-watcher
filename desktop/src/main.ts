@@ -221,6 +221,16 @@ function registerIpcHandlers(): void {
   });
 }
 
+function shutdownAndExit(exitCode = 0): void {
+  if (isQuitting) return;
+  isQuitting = true;
+  void Promise.allSettled([hubManager.stop(), closeStaticServer()]).finally(
+    () => {
+      app.exit(exitCode);
+    },
+  );
+}
+
 app.on("before-quit", (event) => {
   if (isQuitting) return;
   event.preventDefault();
@@ -231,6 +241,12 @@ app.on("before-quit", (event) => {
     },
   );
 });
+
+process.on("SIGINT", () => shutdownAndExit(0));
+process.on("SIGTERM", () => shutdownAndExit(0));
+if (process.platform !== "win32") {
+  process.on("SIGHUP", () => shutdownAndExit(0));
+}
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
@@ -245,8 +261,22 @@ app.on("activate", () => {
   }
 });
 
-void app.whenReady().then(() => {
-  registerIpcHandlers();
-  mainWindow = createWindow();
-  void bootHubAndLoadUi();
-});
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore();
+      }
+      mainWindow.focus();
+    }
+  });
+
+  void app.whenReady().then(() => {
+    registerIpcHandlers();
+    mainWindow = createWindow();
+    void bootHubAndLoadUi();
+  });
+}

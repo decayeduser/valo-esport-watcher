@@ -779,4 +779,25 @@ describe("IngestPage and SettingsPage", () => {
     expect(document.body.textContent ?? "").not.toContain("!");
     window.localStorage.clear();
   });
+
+  it("displays copyable firewall command and active firewall notice on SettingsPage", async () => {
+    const adapter = createMockAdapter({
+      getPairInfo: vi.fn(async () => ({
+        ...DEFAULT_PAIR_INFO,
+        firewall_active: true,
+        firewall_command: "sudo ufw allow 8742/tcp && sudo ufw allow 8743/udp",
+      })),
+    });
+
+    renderPage(adapter, "/settings");
+
+    expect(await screen.findByText(/firewall active/i)).toBeVisible();
+    expect(
+      screen.getByText("sudo ufw allow 8742/tcp && sudo ufw allow 8743/udp"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: /copy command/i }),
+    ).toBeVisible();
+    expect(document.body.textContent ?? "").not.toContain("!");
+  });
 });

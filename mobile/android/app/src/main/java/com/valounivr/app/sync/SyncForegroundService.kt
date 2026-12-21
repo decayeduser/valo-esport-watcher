@@ -189,7 +189,17 @@ class SyncForegroundService : Service() {
         }
     }
 
-    private val downloader = ResumableDownloader()
+    private fun createDownloaderForUrl(url: String): ResumableDownloader {
+        val client = LanHttpClient.buildClientForUrl(
+            context = applicationContext,
+            url = url,
+            connectTimeoutMs = 15000L,
+            readTimeoutMs = 60000L,
+            writeTimeoutMs = 30000L,
+        )
+        return ResumableDownloader(client)
+    }
+
     private val workerRunning = AtomicBoolean(false)
     private var executor: ExecutorService? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -412,7 +422,7 @@ class SyncForegroundService : Service() {
             activeCancelTokenRef.set(taskToken)
         }
         try {
-            downloader.downloadThumbnail(
+            createDownloaderForUrl(task.url).downloadThumbnail(
                 url = task.url,
                 headers = mapOf(ResumableDownloader.TOKEN_HEADER to task.token),
                 destFile = destFile,
@@ -480,7 +490,7 @@ class SyncForegroundService : Service() {
         )
 
         try {
-            downloader.downloadWithResume(
+            createDownloaderForUrl(task.url).downloadWithResume(
                 url = task.url,
                 headers = mapOf(ResumableDownloader.TOKEN_HEADER to task.token),
                 destFile = destFile,

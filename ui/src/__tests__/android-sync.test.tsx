@@ -1139,4 +1139,82 @@ describe("SyncPage", () => {
 
     expect(container.textContent ?? "").not.toContain("!");
   });
+
+  it("uses native plugin.hubRequest when available and replaces raw abort errors with actionable timeout text", async () => {
+    const fake = createFakePlugin({
+      catalogJson: JSON.stringify({
+        version: 1,
+        last_sync_at: null,
+        pairing: { host: "192.168.1.147", port: 8742, token: "tok", hub_name: "VALO-DESK" },
+        settings: {
+          mobile_quality: "720p_mobile",
+          pc_max_height: "1080",
+          spoiler_shield_default: true,
+          hide_duration_in_spoiler: true,
+          hub_port: 8742,
+        },
+        series: {},
+        map_videos: {},
+        player_stats: {},
+        watch_progress: {},
+        synced_offloaded: [],
+        latest_apk: null,
+      }),
+    });
+    const hubRequest = vi.fn(async () => ({
+      status: 200,
+      statusText: "OK",
+      body: JSON.stringify({
+        status: "ok",
+        version: "0.1.0",
+        hub_name: "VALO-DESK",
+        yt_dlp_version: null,
+        ffmpeg_version: null,
+      }),
+    }));
+    fake.plugin.hubRequest = hubRequest;
+
+    const nativeAdapter = new AndroidBridgeAdapter({ plugin: fake.plugin });
+    const health = await nativeAdapter.getHealth();
+    expect(health.hub_name).toBe("VALO-DESK");
+    expect(hubRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: "http://192.168.1.147:8742/api/health",
+        method: "GET",
+      }),
+    );
+
+    // Fallback fetch abort must never expose raw "signal is aborted without reason"
+    const abortingAdapter = new AndroidBridgeAdapter({
+      plugin: createFakePlugin({
+        catalogJson: JSON.stringify({
+          version: 1,
+          last_sync_at: null,
+          pairing: { host: "192.168.1.147", port: 8742, token: "tok", hub_name: "VALO-DESK" },
+          settings: {
+            mobile_quality: "720p_mobile",
+            pc_max_height: "1080",
+            spoiler_shield_default: true,
+            hide_duration_in_spoiler: true,
+            hub_port: 8742,
+          },
+          series: {},
+          map_videos: {},
+          player_stats: {},
+          watch_progress: {},
+          synced_offloaded: [],
+          latest_apk: null,
+        }),
+      }).plugin,
+      fetchImpl: vi.fn(async () => {
+        const err = new Error("signal is aborted without reason");
+        err.name = "AbortError";
+        throw err;
+      }) as typeof fetch,
+    });
+
+    await expect(abortingAdapter.getHealth()).rejects.toThrow(
+      /timed out connecting to http:\/\/192\.168\.1\.147:8742/i,
+    );
+  });
 });

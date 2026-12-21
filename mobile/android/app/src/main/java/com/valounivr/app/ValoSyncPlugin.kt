@@ -19,6 +19,8 @@ import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.valounivr.app.sync.ApkUpdateVerifier
 import com.valounivr.app.sync.ChecksumMismatchException
+import com.valounivr.app.sync.LanDiscoveryParser
+import com.valounivr.app.sync.LanHttpClient
 import com.valounivr.app.sync.LocalRangeServer
 import com.valounivr.app.sync.ResumableDownloader
 import com.valounivr.app.sync.SyncForegroundService
@@ -390,6 +392,74 @@ class ValoSyncPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun hubRequest(call: PluginCall) {
+        val url = call.getString("url")
+        if (url.isNullOrBlank() || !isHttpUrl(url)) {
+            call.reject("Invalid url: expected http or https URL")
+            return
+        }
+        val method = call.getString("method") ?: "GET"
+        val body = call.getString("body")
+        val requestedTimeout = call.getInt("timeoutMs", 10000) ?: 10000
+        val timeoutMs = requestedTimeout.coerceIn(1500, 60000).toLong()
+
+        val headers = mutableMapOf<String, String>()
+        val headersObj = call.getObject("headers")
+        if (headersObj != null) {
+            val keys = headersObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = headersObj.optString(key, "")
+                if (value.isNotEmpty()) {
+                    headers[key] = value
+                }
+            }
+        }
+
+        val appContext = context.applicationContext
+        try {
+            pluginExecutor.execute {
+                val wifiConnected = LanHttpClient.isWifiConnected(appContext)
+                try {
+                    val client = LanHttpClient.buildClientForUrl(
+                        context = appContext,
+                        url = url,
+                        connectTimeoutMs = timeoutMs.coerceAtMost(12000L),
+                        readTimeoutMs = timeoutMs,
+                        writeTimeoutMs = timeoutMs,
+                    )
+                    val response = LanHttpClient.execute(
+                        client = client,
+                        url = url,
+                        method = method,
+                        headers = headers,
+                        body = body,
+                    )
+                    call.resolve(
+                        JSObject()
+                            .put("status", response.status)
+                            .put("statusText", response.statusText)
+                            .put("body", response.body),
+                    )
+                } catch (e: IOException) {
+                    call.reject(
+                        LanHttpClient.formatNetworkError(
+                            url = url,
+                            error = e,
+                            wifiConnected = wifiConnected,
+                        ),
+                        e,
+                    )
+                } catch (e: Exception) {
+                    call.reject("Hub request failed: ${e.message}", e)
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            call.reject("ValoSyncPlugin is shutting down", e)
+        }
+    }
+
+    @PluginMethod
     fun discoverHubs(call: PluginCall) {
         val requestedTimeout = call.getInt("timeoutMs", DEFAULT_DISCOVERY_TIMEOUT_MS)
             ?: DEFAULT_DISCOVERY_TIMEOUT_MS
@@ -397,10 +467,6 @@ class ValoSyncPlugin : Plugin() {
             .coerceIn(MIN_DISCOVERY_TIMEOUT_MS, MAX_DISCOVERY_TIMEOUT_MS)
             .toLong()
         val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
-        if (nsdManager == null) {
-            call.reject("Android NsdManager is unavailable on this device")
-            return
-        }
 
         try {
             pluginExecutor.execute {
@@ -449,11 +515,19 @@ class ValoSyncPlugin : Plugin() {
             pluginExecutor.execute {
                 try {
                     var installedIntentLaunched = false
+                    val apkClient = LanHttpClient.buildClientForUrl(
+                        context = appContext,
+                        url = url,
+                        connectTimeoutMs = 15000L,
+                        readTimeoutMs = 60000L,
+                        writeTimeoutMs = 30000L,
+                    )
                     ApkUpdateVerifier.downloadVerifiedApk(
                         url = url,
                         headers = mapOf(ResumableDownloader.TOKEN_HEADER to token),
                         destApk = destApk,
                         expectedSha256 = expectedSha256,
+                        client = apkClient,
                         onVerified = { apkFile ->
                             installedIntentLaunched = launchApkInstallerOrSettings(appContext, apkFile)
                         },
@@ -475,7 +549,7 @@ class ValoSyncPlugin : Plugin() {
 
     private fun runHubDiscovery(
         call: PluginCall,
-        nsdManager: NsdManager,
+        nsdManager: NsdManager?,
         timeoutMs: Long,
     ) {
         val active = AtomicBoolean(true)
@@ -501,111 +575,142 @@ class ValoSyncPlugin : Plugin() {
         var multicastLock: WifiManager.MulticastLock? = null
         var interrupted = false
 
+        val appContext = context.applicationContext
+        val udpDoneLatch = CountDownLatch(1)
+        try {
+            pluginExecutor.execute {
+                try {
+                    val udpHubs = LanHttpClient.discoverViaUdpBroadcast(
+                        context = appContext,
+                        timeoutMs = timeoutMs.coerceAtMost(2500L),
+                    )
+                    for (hub in udpHubs) {
+                        discoveredHubs["${hub.host}:${hub.port}"] = DiscoveredHub(
+                            host = hub.host,
+                            port = hub.port,
+                            name = hub.name,
+                        )
+                    }
+                } finally {
+                    udpDoneLatch.countDown()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            udpDoneLatch.countDown()
+        }
+
         fun stopDiscoveryOnce() {
             val listener = discoveryListenerRef.get() ?: return
             if (!discoveryStopped.compareAndSet(false, true)) return
             discoveryStarted.set(false)
             try {
-                nsdManager.stopServiceDiscovery(listener)
+                nsdManager?.stopServiceDiscovery(listener)
             } catch (_: IllegalArgumentException) {
             } catch (_: RuntimeException) {
             }
         }
 
         try {
-            val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            multicastLock = try {
-                wifiManager?.createMulticastLock("valounivr-mdns")?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
-            } catch (_: SecurityException) {
-                null
-            } catch (_: RuntimeException) {
-                null
-            }
-
-            val listener = object : NsdManager.DiscoveryListener {
-                override fun onDiscoveryStarted(regType: String) {
-                    discoveryStarted.set(true)
-                    if (!active.get()) {
-                        stopDiscoveryOnce()
+            if (nsdManager != null) {
+                val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                multicastLock = try {
+                    wifiManager?.createMulticastLock("valounivr-mdns")?.apply {
+                        setReferenceCounted(false)
+                        acquire()
                     }
+                } catch (_: SecurityException) {
+                    null
+                } catch (_: RuntimeException) {
+                    null
                 }
 
-                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                    if (!active.get()) return
-                    if (!matchesValoServiceType(serviceInfo.serviceType)) return
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        registerServiceInfoCallbackApi34(
-                            nsdManager = nsdManager,
-                            serviceInfo = serviceInfo,
-                            callbackExecutor = callbackExecutor,
-                            active = active,
-                            callbackLock = callbackLock,
-                            callbacks = api34Callbacks!!,
-                            discoveredHubs = discoveredHubs,
-                        )
-                    } else {
-                        synchronized(legacyLock) {
-                            if (active.get()) {
-                                legacyState.queue.addLast(serviceInfo)
-                            }
+                val listener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(regType: String) {
+                        discoveryStarted.set(true)
+                        if (!active.get()) {
+                            stopDiscoveryOnce()
                         }
-                        drainLegacyResolveQueue(
-                            nsdManager = nsdManager,
-                            active = active,
-                            legacyLock = legacyLock,
-                            legacyState = legacyState,
-                            discoveredHubs = discoveredHubs,
-                        )
+                    }
+
+                    override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                        if (!active.get()) return
+                        if (!matchesValoServiceType(serviceInfo.serviceType)) return
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            registerServiceInfoCallbackApi34(
+                                nsdManager = nsdManager,
+                                serviceInfo = serviceInfo,
+                                callbackExecutor = callbackExecutor,
+                                active = active,
+                                callbackLock = callbackLock,
+                                callbacks = api34Callbacks!!,
+                                discoveredHubs = discoveredHubs,
+                            )
+                        } else {
+                            synchronized(legacyLock) {
+                                if (active.get()) {
+                                    legacyState.queue.addLast(serviceInfo)
+                                }
+                            }
+                            drainLegacyResolveQueue(
+                                nsdManager = nsdManager,
+                                active = active,
+                                legacyLock = legacyLock,
+                                legacyState = legacyState,
+                                discoveredHubs = discoveredHubs,
+                            )
+                        }
+                    }
+
+                    override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                        // Keep resolved entries for this snapshot; callbacks remove API 34 entries when lost.
+                    }
+
+                    override fun onDiscoveryStopped(serviceType: String) {
+                        discoveryStarted.set(false)
+                        discoveryStopped.set(true)
+                        doneLatch.countDown()
+                    }
+
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                        startErrorCode.set(errorCode)
+                        discoveryStarted.set(false)
+                        discoveryStopped.set(true)
+                        doneLatch.countDown()
+                    }
+
+                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                        discoveryStarted.set(false)
+                        discoveryStopped.set(true)
+                        doneLatch.countDown()
                     }
                 }
+                discoveryListenerRef.set(listener)
 
-                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    // Keep resolved entries for this snapshot; callbacks remove API 34 entries when lost.
-                }
-
-                override fun onDiscoveryStopped(serviceType: String) {
-                    discoveryStarted.set(false)
-                    discoveryStopped.set(true)
-                    doneLatch.countDown()
-                }
-
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    startErrorCode.set(errorCode)
-                    discoveryStarted.set(false)
-                    discoveryStopped.set(true)
-                    doneLatch.countDown()
-                }
-
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    discoveryStarted.set(false)
-                    discoveryStopped.set(true)
-                    doneLatch.countDown()
-                }
+                nsdManager.discoverServices(MDNS_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+                doneLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
             }
-            discoveryListenerRef.set(listener)
-
-            nsdManager.discoverServices(MDNS_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-            doneLatch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            udpDoneLatch.await(2500L, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
             interrupted = true
             Thread.currentThread().interrupt()
         } catch (e: Exception) {
-            call.reject("mDNS hub discovery failed: ${e.message}", e)
-            return
+            if (discoveredHubs.isEmpty()) {
+                call.reject("LAN hub discovery failed: ${e.message}", e)
+                return
+            }
         } finally {
             active.set(false)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && api34Callbacks != null) {
-                unregisterAllCallbacksApi34(nsdManager, callbackLock, api34Callbacks)
-            } else {
-                synchronized(legacyLock) {
-                    legacyState.queue.clear()
+            if (nsdManager != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && api34Callbacks != null) {
+                    unregisterAllCallbacksApi34(nsdManager, callbackLock, api34Callbacks)
+                } else {
+                    synchronized(legacyLock) {
+                        legacyState.queue.clear()
+                    }
                 }
-            }
-            if (discoveryStarted.get()) {
-                stopDiscoveryOnce()
+                if (discoveryStarted.get()) {
+                    stopDiscoveryOnce()
+                }
             }
             try {
                 if (multicastLock?.isHeld == true) {
@@ -798,11 +903,10 @@ class ValoSyncPlugin : Plugin() {
         if (port <= 0) return null
 
         val preferredAddress = addresses.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?: addresses.firstOrNull { it is Inet4Address }
-            ?: addresses.firstOrNull()
+            ?: addresses.firstOrNull { !it.isLoopbackAddress }
             ?: return null
         val host = preferredAddress.hostAddress?.substringBefore('%')?.trim().orEmpty()
-        if (host.isEmpty()) return null
+        if (LanDiscoveryParser.isLoopbackOrInvalidHost(host)) return null
 
         val txtName = try {
             info.attributes["name"]?.toString(Charsets.UTF_8)?.trim()

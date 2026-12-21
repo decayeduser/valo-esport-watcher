@@ -50,6 +50,13 @@ export interface ValoSyncNativePlugin {
   }): Promise<{ hubs: Array<{ host: string; port: number; name: string }> }>;
   getAppVersion(): Promise<{ versionCode: number; versionName: string }>;
   openWifiSettings?(): Promise<{ opened: boolean }>;
+  hubRequest?(options: {
+    url: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    timeoutMs?: number;
+  }): Promise<{ status: number; statusText: string; body: string }>;
   downloadAndInstallApk(options: {
     url: string;
     token: string;

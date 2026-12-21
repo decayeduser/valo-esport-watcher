@@ -171,7 +171,16 @@ def test_lan_auth_blocks_unauthenticated_and_pin_pairing_rate_limits(hub_env):
     info_resp = hub_env.client.get("/api/pair/info")
     assert info_resp.status_code == 200
     info = info_resp.json()
-    assert set(info.keys()) == {"host", "port", "token", "pin", "hub_name", "qr_payload"}
+    assert set(info.keys()) == {
+        "host",
+        "port",
+        "token",
+        "pin",
+        "hub_name",
+        "qr_payload",
+        "firewall_active",
+        "firewall_command",
+    }
     assert info["token"] == expected_token
     assert info["pin"] == expected_pin
     assert info["port"] == int(settings["hub_port"])
@@ -609,3 +618,77 @@ def test_cors_private_network_access_preflight_and_response(hub_env):
     assert health.status_code == 200
     assert health.headers.get("access-control-allow-origin") == "http://localhost"
     assert health.headers.get("access-control-allow-private-network") == "true"
+
+
+def test_udp_lan_discovery_responder_replies_with_hub_metadata():
+    import socket as _socket
+    from valo_hub.discovery.lan import DISCOVERY_MAGIC, LanDiscoveryResponder
+
+    responder = LanDiscoveryResponder(
+        hub_port=8742,
+        hub_name="TEST-PC",
+        listen_port=0,
+        ip_provider=lambda: "192.168.1.147",
+    )
+    responder.start()
+    try:
+        assert responder.bound_port is not None and responder.bound_port > 0
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as client:
+            client.settimeout(2.0)
+            client.sendto(DISCOVERY_MAGIC, ("127.0.0.1", responder.bound_port))
+            raw, _ = client.recvfrom(4096)
+        payload = json.loads(raw.decode("utf-8"))
+        assert payload["app"] == "valo-univr"
+        assert payload["name"] == "TEST-PC"
+        assert payload["host"] == "192.168.1.147"
+        assert payload["port"] == 8742
+    finally:
+        responder.stop()
+
+
+def test_mdns_broadcaster_allows_name_change_and_reregisters_on_ip_change(monkeypatch):
+    from valo_hub.discovery import lan
+
+    registered: list[tuple[str, bool, bytes]] = []
+    closed = 0
+
+    class FakeZeroconf:
+        def register_service(self, info, allow_name_change: bool = False):
+            registered.append((info.name, allow_name_change, info.addresses[0]))
+
+        def unregister_service(self, _info):
+            pass
+
+        def close(self):
+            nonlocal closed
+            closed += 1
+
+    current_ip = ["192.168.1.163"]
+    monkeypatch.setattr(lan, "Zeroconf", FakeZeroconf)
+    monkeypatch.setattr(lan, "detect_lan_ip", lambda: current_ip[0])
+
+    broadcaster = lan.MdnsBroadcaster(port=8742, hub_name="valo-desk", refresh_interval_sec=0.05)
+    broadcaster.start()
+    try:
+        assert len(registered) == 1
+        assert registered[0][1] is True
+        assert registered[0][2] == b"\xc0\xa8\x01\xa3"
+
+        # Simulate DHCP IP change (192.168.1.163 -> 192.168.1.147)
+        current_ip[0] = "192.168.1.147"
+        broadcaster.refresh_if_ip_changed()
+
+        assert len(registered) == 2
+        assert registered[1][2] == b"\xc0\xa8\x01\x93"
+        assert closed >= 1
+    finally:
+        broadcaster.stop()
+
+
+def test_pair_info_includes_firewall_guidance(hub_env):
+    resp = hub_env.client.get("/api/pair/info")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "firewall_command" in data
+    assert str(data["port"]) in data["firewall_command"]
+    assert "firewall_active" in data

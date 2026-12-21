@@ -5,7 +5,11 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import os
+import signal
 import socket
+import sys
+import threading
+import time
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -24,7 +28,12 @@ from valo_hub.api import (
 )
 from valo_hub.config import DataPaths, resolve_data_dir
 from valo_hub.db.repository import HubRepository
-from valo_hub.discovery import MdnsBroadcaster, PinRateLimiter, pair_router
+from valo_hub.discovery import (
+    LanDiscoveryResponder,
+    MdnsBroadcaster,
+    PinRateLimiter,
+    pair_router,
+)
 from valo_hub.downloader.worker import DownloadWorker
 from valo_hub.models.schemas import MobileQuality
 
@@ -64,20 +73,30 @@ def create_app(
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         await worker.start()
         broadcaster: MdnsBroadcaster | None = None
+        udp_responder: LanDiscoveryResponder | None = None
         try:
             if enable_mdns:
                 port = _app.state.hub_port or int(repo.get_settings().get("hub_port", "8742"))
-                broadcaster = MdnsBroadcaster(port=port, hub_name=socket.gethostname())
+                hub_name = socket.gethostname()
+                broadcaster = MdnsBroadcaster(port=port, hub_name=hub_name)
                 _app.state.broadcaster = broadcaster
                 await asyncio.to_thread(broadcaster.start)
+                udp_responder = LanDiscoveryResponder(hub_port=port, hub_name=hub_name)
+                _app.state.udp_responder = udp_responder
+                await asyncio.to_thread(udp_responder.start)
             yield
         finally:
             try:
-                if broadcaster is not None:
-                    await asyncio.to_thread(broadcaster.stop)
-                    _app.state.broadcaster = None
+                if udp_responder is not None:
+                    await asyncio.to_thread(udp_responder.stop)
+                    _app.state.udp_responder = None
             finally:
-                await worker.stop()
+                try:
+                    if broadcaster is not None:
+                        await asyncio.to_thread(broadcaster.stop)
+                        _app.state.broadcaster = None
+                finally:
+                    await worker.stop()
 
     app = FastAPI(
         title="Valo Univr Hub",
@@ -90,6 +109,7 @@ def create_app(
     app.state.enable_mdns = enable_mdns
     app.state.pin_rate_limiter = PinRateLimiter()
     app.state.broadcaster = None
+    app.state.udp_responder = None
     app.state.hub_port = None
 
     app.add_middleware(
@@ -173,12 +193,71 @@ def create_app(
     return app
 
 
+def _is_parent_alive(parent_pid: int) -> bool:
+    if parent_pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            SYNCHRONIZE = 0x00100000
+            WAIT_TIMEOUT = 0x00000102
+            handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, parent_pid)
+            if not handle:
+                return False
+            try:
+                return ctypes.windll.kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
+            finally:
+                ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            return True
+    try:
+        if os.getppid() == 1:
+            return False
+        os.kill(parent_pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _start_parent_watchdog(parent_pid: int) -> None:
+    def _watch() -> None:
+        while True:
+            time.sleep(1.5)
+            if not _is_parent_alive(parent_pid):
+                try:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                except OSError:
+                    os._exit(0)
+                time.sleep(4.0)
+                os._exit(0)
+
+    threading.Thread(
+        target=_watch,
+        name="valo-parent-watchdog",
+        daemon=True,
+    ).start()
+
+
 def cli() -> None:
     parser = argparse.ArgumentParser(description="Run the Valo Univr PC Hub server")
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: hub_port setting)")
     parser.add_argument("--no-mdns", action="store_true", help="Disable mDNS advertisement")
+    parser.add_argument(
+        "--parent-pid",
+        type=int,
+        default=None,
+        help="Auto-exit if the parent launcher process dies",
+    )
     args = parser.parse_args()
+
+    if args.parent_pid is not None and args.parent_pid > 0:
+        _start_parent_watchdog(args.parent_pid)
 
     app = create_app(enable_mdns=not args.no_mdns)
     env_port = os.environ.get("VALO_UNIVR_PORT")

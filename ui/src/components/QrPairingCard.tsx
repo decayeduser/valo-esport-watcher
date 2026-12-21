@@ -18,12 +18,15 @@ export interface QrPairingCardProps {
 }
 
 export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
-  const [copiedField, setCopiedField] = useState<"url" | "pin" | "qr" | null>(
-    null,
-  );
+  const [copiedField, setCopiedField] = useState<
+    "url" | "pin" | "qr" | "firewall" | null
+  >(null);
   const timerRef = useRef<number | null>(null);
 
   const lanUrl = `http://${pairInfo.host}:${pairInfo.port}`;
+  const firewallCommand =
+    pairInfo.firewall_command ??
+    `sudo ufw allow ${pairInfo.port}/tcp && sudo ufw allow 8743/udp`;
 
   useEffect(() => {
     return () => {
@@ -33,7 +36,10 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
     };
   }, []);
 
-  const handleCopy = async (field: "url" | "pin" | "qr", value: string) => {
+  const handleCopy = async (
+    field: "url" | "pin" | "qr" | "firewall",
+    value: string,
+  ) => {
     if (!navigator.clipboard?.writeText) {
       return;
     }
@@ -193,15 +199,52 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
           </div>
         </div>
 
-        <div className="border border-border bg-background p-3 text-xs leading-relaxed text-muted-foreground">
-          <p className="font-semibold uppercase tracking-wider text-foreground">
-            Firewall Note
+        <div
+          className={cn(
+            "space-y-2.5 border bg-background p-3 text-xs leading-relaxed text-muted-foreground",
+            pairInfo.firewall_active
+              ? "border-primary"
+              : "border-border",
+          )}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold uppercase tracking-wider text-foreground">
+              {pairInfo.firewall_active
+                ? "Firewall Active"
+                : "Firewall Setup"}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => handleCopy("firewall", firewallCommand)}
+              className={cn(
+                "h-7 rounded-none border px-2.5 text-[11px]",
+                copiedField === "firewall"
+                  ? "border-primary bg-surface text-primary hover:bg-surface-hover"
+                  : "border-border bg-surface text-foreground hover:bg-surface-hover",
+              )}
+            >
+              {copiedField === "firewall" ? (
+                <>
+                  <Check className="h-3 w-3" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" />
+                  <span>Copy Command</span>
+                </>
+              )}
+            </Button>
+          </div>
+          <p className="tabular-nums">
+            Allow inbound TCP port {pairInfo.port} and UDP discovery port 8743
+            so your phone can discover and reach this PC Hub over Wi-Fi.
           </p>
-          <p className="mt-1 tabular-nums">
-            Allow inbound TCP port {pairInfo.port} on Private or Local networks
-            in Windows Defender Firewall or Linux ufw/firewalld so your phone
-            can reach this PC Hub.
-          </p>
+          <pre className="overflow-x-auto border border-border bg-surface px-2.5 py-2 font-mono text-[11px] tabular-nums text-foreground">
+            {firewallCommand}
+          </pre>
         </div>
       </CardContent>
     </Card>
