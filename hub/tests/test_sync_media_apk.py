@@ -172,6 +172,7 @@ def test_lan_auth_blocks_unauthenticated_and_pin_pairing_rate_limits(hub_env):
     assert info_resp.status_code == 200
     info = info_resp.json()
     assert set(info.keys()) == {
+        "base_url",
         "host",
         "port",
         "token",
@@ -184,17 +185,19 @@ def test_lan_auth_blocks_unauthenticated_and_pin_pairing_rate_limits(hub_env):
     assert info["token"] == expected_token
     assert info["pin"] == expected_pin
     assert info["port"] == int(settings["hub_port"])
+    assert info["base_url"] == f"http://{info['host']}:{info['port']}"
     qr = json.loads(info["qr_payload"])
     assert qr == {
+        "base_url": info["base_url"],
         "host": info["host"],
         "port": info["port"],
         "token": expected_token,
         "name": info["hub_name"],
     }
 
-    # Non-loopback LAN client is blocked without token and blocked from /api/pair/info
+    # Non-loopback LAN client is blocked without token
     lan_ok = TestClient(hub_env.app, client=("192.168.1.50", 54321))
-    assert lan_ok.get("/api/pair/info").status_code == 403
+    assert lan_ok.get("/api/pair/info").status_code == 401
     assert lan_ok.get("/api/sync/manifest").status_code == 401
     assert lan_ok.post("/api/sync/progress", json={"items": []}).status_code == 401
     assert lan_ok.get("/api/media/261220140001/video").status_code == 401

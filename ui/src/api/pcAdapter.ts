@@ -12,6 +12,8 @@ import type {
   LocalImportResponse,
   MapDetailResponse,
   PairInfoResponse,
+  PairPinResponse,
+  PairStatusResponse,
   PublicSettings,
   SeriesArchiveResponse,
   SeriesDetailResponse,
@@ -24,6 +26,7 @@ import type {
 
 export const DEFAULT_HUB_BASE_URL = "http://127.0.0.1:8742";
 export const HUB_URL_STORAGE_KEY = "valo_univr_hub_base_url";
+export const HUB_TOKEN_STORAGE_KEY = "valo_univr_hub_token";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -88,6 +91,56 @@ function writeStoredHubBaseUrl(url: string | null): void {
   }
 }
 
+function readStoredAuthToken(): string | null {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return null;
+    }
+    const raw = window.localStorage.getItem(HUB_TOKEN_STORAGE_KEY);
+    if (!raw || !raw.trim()) {
+      return null;
+    }
+    return raw.trim();
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAuthToken(token: string | null): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) {
+      return;
+    }
+    if (token === null || !token.trim()) {
+      window.localStorage.removeItem(HUB_TOKEN_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(HUB_TOKEN_STORAGE_KEY, token.trim());
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
+function detectSameOriginBaseUrl(): string | null {
+  if (typeof window === "undefined" || !window.location) {
+    return null;
+  }
+  const { protocol, hostname, port } = window.location;
+  if (protocol !== "http:" && protocol !== "https:") {
+    return null;
+  }
+  const normalizedHost = hostname.toLowerCase();
+  const isLoopback =
+    normalizedHost === "localhost" ||
+    normalizedHost === "127.0.0.1" ||
+    normalizedHost === "::1" ||
+    normalizedHost === "[::1]";
+  if ((!isLoopback && normalizedHost !== "") || port === "8742") {
+    return "";
+  }
+  return null;
+}
+
 function buildCatalogQuery(params?: CatalogQueryParams): string {
   if (!params) return "";
   const search = new URLSearchParams();
@@ -137,9 +190,18 @@ export class PcHttpAdapter implements PlatformAdapter {
   private readonly fetchImpl?: typeof fetch;
 
   constructor(baseUrl?: string, fetchImpl?: typeof fetch) {
-    this.explicitBaseUrl = baseUrl ? normalizeBaseUrl(baseUrl) : null;
+    this.explicitBaseUrl =
+      baseUrl !== undefined ? normalizeBaseUrl(baseUrl) : null;
     this.resolvedBaseUrl = this.explicitBaseUrl;
     this.fetchImpl = fetchImpl;
+  }
+
+  getAuthToken(): string | null {
+    return readStoredAuthToken();
+  }
+
+  setAuthToken(token: string | null): void {
+    writeStoredAuthToken(token);
   }
 
   getCustomBaseUrl(): string | null {
@@ -150,13 +212,24 @@ export class PcHttpAdapter implements PlatformAdapter {
   }
 
   setCustomBaseUrl(rawUrl: string | null): string {
+    const previousUrl = this.resolvedBaseUrl ?? readStoredHubBaseUrl();
     if (rawUrl === null || !rawUrl.trim()) {
       writeStoredHubBaseUrl(null);
       this.resolvedBaseUrl = this.explicitBaseUrl;
       this.baseUrlPromise = null;
-      return this.explicitBaseUrl ?? DEFAULT_HUB_BASE_URL;
+      const nextUrl =
+        this.explicitBaseUrl ??
+        detectSameOriginBaseUrl() ??
+        DEFAULT_HUB_BASE_URL;
+      if (previousUrl !== null && previousUrl !== nextUrl) {
+        this.setAuthToken(null);
+      }
+      return nextUrl;
     }
     const normalized = parseValidatedHubUrl(rawUrl);
+    if (previousUrl !== null && previousUrl !== normalized) {
+      this.setAuthToken(null);
+    }
     writeStoredHubBaseUrl(normalized);
     this.resolvedBaseUrl = normalized;
     this.baseUrlPromise = null;
@@ -171,16 +244,25 @@ export class PcHttpAdapter implements PlatformAdapter {
     if (this.resolvedBaseUrl !== null) {
       return this.resolvedBaseUrl;
     }
-    const storedOverride = readStoredHubBaseUrl();
-    if (storedOverride !== null) {
-      this.resolvedBaseUrl = storedOverride;
-      return storedOverride;
+    const hasDesktopBridge =
+      typeof window !== "undefined" &&
+      typeof window.valoDesktop?.getHubBaseUrl === "function";
+    if (!hasDesktopBridge) {
+      const storedOverride = readStoredHubBaseUrl();
+      if (storedOverride !== null) {
+        this.resolvedBaseUrl = storedOverride;
+        return storedOverride;
+      }
     }
     if (!this.baseUrlPromise) {
       this.baseUrlPromise = (async () => {
-        if (typeof window !== "undefined" && window.valoDesktop?.getHubBaseUrl) {
+        if (hasDesktopBridge && window.valoDesktop?.getHubBaseUrl) {
           const detected = await window.valoDesktop.getHubBaseUrl();
           return normalizeBaseUrl(detected || DEFAULT_HUB_BASE_URL);
+        }
+        const sameOrigin = detectSameOriginBaseUrl();
+        if (sameOrigin !== null) {
+          return sameOrigin;
         }
         return DEFAULT_HUB_BASE_URL;
       })();
@@ -207,11 +289,16 @@ export class PcHttpAdapter implements PlatformAdapter {
     if (init.body !== undefined && !headers.has("Content-Type")) {
       headers.set("Content-Type", "application/json");
     }
+    const token = this.getAuthToken();
+    if (token && !headers.has("X-ValoUnivr-Token")) {
+      headers.set("X-ValoUnivr-Token", token);
+    }
 
     const url = `${baseUrl}${path}`;
     const reqInit: RequestInit = {
       ...init,
       method: init.method ?? "GET",
+      credentials: init.credentials ?? "include",
       headers,
     };
     const response = this.fetchImpl
@@ -229,6 +316,16 @@ export class PcHttpAdapter implements PlatformAdapter {
     }
 
     if (!response.ok) {
+      if (
+        response.status === 401 &&
+        !path.startsWith("/api/pair/pin") &&
+        !path.startsWith("/api/pair/status")
+      ) {
+        this.setAuthToken(null);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new Event("valo-univr-auth-changed"));
+        }
+      }
       const message = extractErrorDetail(
         parsed,
         response.statusText || `Request failed with status ${response.status}`,
@@ -310,12 +407,16 @@ export class PcHttpAdapter implements PlatformAdapter {
     variant: VideoVariant = "original",
   ): Promise<string> {
     const baseUrl = await this.getBaseUrl();
-    return `${baseUrl}/api/media/${encodeURIComponent(mapId)}/video?variant=${encodeURIComponent(variant)}`;
+    const token = baseUrl !== "" ? this.getAuthToken() : null;
+    const tokenSuffix = token ? `&token=${encodeURIComponent(token)}` : "";
+    return `${baseUrl}/api/media/${encodeURIComponent(mapId)}/video?variant=${encodeURIComponent(variant)}${tokenSuffix}`;
   }
 
   async getThumbnailUrl(mapId: string): Promise<string> {
     const baseUrl = await this.getBaseUrl();
-    return `${baseUrl}/api/media/${encodeURIComponent(mapId)}/thumbnail`;
+    const token = baseUrl !== "" ? this.getAuthToken() : null;
+    const tokenSuffix = token ? `?token=${encodeURIComponent(token)}` : "";
+    return `${baseUrl}/api/media/${encodeURIComponent(mapId)}/thumbnail${tokenSuffix}`;
   }
 
   searchVlr(q: string, spoilerShield?: boolean): Promise<VlrSearchResponse> {
@@ -388,6 +489,29 @@ export class PcHttpAdapter implements PlatformAdapter {
 
   getPairInfo(): Promise<PairInfoResponse> {
     return this.request<PairInfoResponse>("/api/pair/info");
+  }
+
+  getAuthStatus(): Promise<PairStatusResponse> {
+    return this.request<PairStatusResponse>("/api/pair/status");
+  }
+
+  async pairWithPin(pin: string): Promise<PairPinResponse> {
+    const result = await this.request<PairPinResponse>("/api/pair/pin", {
+      method: "POST",
+      body: JSON.stringify({ pin: pin.trim() }),
+    });
+    this.setAuthToken(result.token);
+    return result;
+  }
+
+  async logout(): Promise<{ ok: boolean }> {
+    try {
+      return await this.request<{ ok: boolean }>("/api/pair/logout", {
+        method: "POST",
+      });
+    } finally {
+      this.setAuthToken(null);
+    }
   }
 
   getHealth(): Promise<HealthResponse> {

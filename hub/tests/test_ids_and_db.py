@@ -331,7 +331,7 @@ def test_settings_defaults_idempotency_and_pragmas(tmp_path: Path) -> None:
     assert len(settings["pair_token"]) == 32
     int(settings["pair_token"], 16)
     assert len(settings["pair_pin"]) == 6 and settings["pair_pin"].isdigit()
-    assert settings["mobile_quality"] == "720p_mobile"
+    assert settings["mobile_quality"] == "original"
     assert settings["pc_max_height"] == "1080"
     assert settings["spoiler_shield_default"] == "true"
     assert settings["hide_duration_in_spoiler"] == "true"

@@ -57,7 +57,7 @@ const GUARANTEED_SLOTS: Record<SeriesFormat, number> = {
 };
 
 const DEFAULT_SETTINGS: PublicSettings = {
-  mobile_quality: "720p_mobile",
+  mobile_quality: "original",
   pc_max_height: "1080",
   spoiler_shield_default: true,
   hide_duration_in_spoiler: true,
@@ -74,6 +74,7 @@ export interface ApkMeta {
 }
 
 export interface PairingState {
+  baseUrl: string;
   host: string;
   port: number;
   token: string;
@@ -87,9 +88,10 @@ export interface DiscoveredHub {
 }
 
 export interface LocalCatalogState {
-  version: 1;
+  version: 2;
   last_sync_at: string | null;
   pairing: {
+    base_url: string;
     host: string;
     port: number;
     token: string;
@@ -162,7 +164,7 @@ export interface AndroidBridgeAdapterOptions {
 
 function emptyCatalog(): LocalCatalogState {
   return {
-    version: 1,
+    version: 2,
     last_sync_at: null,
     pairing: null,
     settings: { ...DEFAULT_SETTINGS },
@@ -190,7 +192,58 @@ function assertValidPort(port: number): number {
   return port;
 }
 
-function pairingBaseUrl(pairing: { host: string; port: number }): string {
+function parseServerUrl(raw: string): {
+  baseUrl: string;
+  host: string;
+  port: number;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error("Server URL is required.");
+  }
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    const hostPart = candidate.split("/")[0].replace(/\.+$/, "").toLowerCase();
+    const hasPort = /:\d+$/.test(hostPart);
+    if (!hasPort && hostPart.endsWith(".ts.net")) {
+      candidate = `https://${candidate}`;
+    } else {
+      candidate = hasPort ? `http://${candidate}` : `http://${candidate}:8742`;
+    }
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    throw new Error("Server URL must start with http:// or https://.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Server URL must start with http:// or https://.");
+  }
+  if (!parsed.hostname) {
+    throw new Error("Server URL must include a valid host.");
+  }
+  const port = parsed.port
+    ? assertValidPort(Number(parsed.port))
+    : parsed.protocol === "https:"
+      ? 443
+      : 80;
+  const baseUrl = (parsed.origin + parsed.pathname).replace(/\/+$/, "");
+  return {
+    baseUrl,
+    host: parsed.hostname,
+    port,
+  };
+}
+
+function pairingBaseUrl(pairing: {
+  base_url?: string;
+  host: string;
+  port: number;
+}): string {
+  if (pairing.base_url && pairing.base_url.trim()) {
+    return pairing.base_url.trim().replace(/\/+$/, "");
+  }
   return `http://${pairing.host}:${pairing.port}`;
 }
 
@@ -199,6 +252,7 @@ function toPairingState(
 ): PairingState | null {
   if (!pairing) return null;
   return {
+    baseUrl: pairingBaseUrl(pairing),
     host: pairing.host,
     port: pairing.port,
     token: pairing.token,
@@ -557,7 +611,7 @@ function matchesVisibleMapFilters(
 function buildDownloadItem(
   mapVideo: MapVideoSummary,
   quality: MobileQuality,
-  pairing: { host: string; port: number; token: string },
+  pairing: { base_url?: string; host: string; port: number; token: string },
 ): ValoSyncDownloadItem {
   const useOriginal = quality === "original" && Boolean(mapVideo.pc_file_name);
   const variant = useOriginal ? "original" : "mobile";
@@ -584,7 +638,7 @@ function buildDownloadItem(
 
 function buildThumbnailItem(
   mapVideo: MapVideoSummary,
-  pairing: { host: string; port: number; token: string },
+  pairing: { base_url?: string; host: string; port: number; token: string },
 ): ValoSyncThumbnailItem {
   return {
     mapId: mapVideo.id,
@@ -657,12 +711,21 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
       if (isAbort) {
         let origin = url;
         let port = "8742";
+        let isRemoteHttps = false;
         try {
           const parsed = new URL(url);
           origin = parsed.origin;
           port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+          isRemoteHttps =
+            parsed.protocol === "https:" ||
+            parsed.hostname.endsWith(".ts.net");
         } catch {
           // Keep raw URL fallback.
+        }
+        if (isRemoteHttps) {
+          throw new Error(
+            `Timed out connecting to ${origin}. Verify Tailscale is connected on your phone and Raspberry Pi 5, and confirm the server is running.`,
+          );
         }
         throw new Error(
           `Timed out connecting to ${origin}. Check that your PC firewall allows TCP port ${port} and both devices are on the same Wi-Fi.`,
@@ -695,21 +758,50 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
     return parsed as T;
   }
 
-  private async loadCatalog(): Promise<LocalCatalogState> {
+  private async loadCatalog(
+    persistMigration = true,
+  ): Promise<LocalCatalogState> {
     const res = await this.plugin.readCatalog();
     if (!res?.json) {
       return emptyCatalog();
     }
     try {
-      const parsed = JSON.parse(res.json) as Partial<LocalCatalogState>;
-      return {
-        version: 1,
+      const parsed = JSON.parse(res.json) as Partial<
+        Omit<LocalCatalogState, "version" | "pairing">
+      > & {
+        version?: number;
+        pairing?: {
+          base_url?: string;
+          host: string;
+          port: number;
+          token: string;
+          hub_name: string;
+        } | null;
+      };
+      const isLegacyV1 = parsed.version !== 2;
+      const migratedPairing = parsed.pairing
+        ? {
+            base_url: pairingBaseUrl(parsed.pairing),
+            host: parsed.pairing.host,
+            port: parsed.pairing.port,
+            token: parsed.pairing.token,
+            hub_name: parsed.pairing.hub_name,
+          }
+        : null;
+      const mergedSettings: PublicSettings = {
+        ...DEFAULT_SETTINGS,
+        ...(parsed.settings ?? {}),
+      };
+      if (isLegacyV1) {
+        // One-time v1 -> v2 migration adopts single 1080p HD default while preserving later toggles.
+        mergedSettings.mobile_quality = "original";
+      }
+
+      const catalog: LocalCatalogState = {
+        version: 2,
         last_sync_at: parsed.last_sync_at ?? null,
-        pairing: parsed.pairing ?? null,
-        settings: {
-          ...DEFAULT_SETTINGS,
-          ...(parsed.settings ?? {}),
-        },
+        pairing: migratedPairing,
+        settings: mergedSettings,
         series: parsed.series ?? {},
         map_videos: parsed.map_videos ?? {},
         player_stats: parsed.player_stats ?? {},
@@ -719,6 +811,32 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
           : [],
         latest_apk: parsed.latest_apk ?? null,
       };
+      if (isLegacyV1 && persistMigration) {
+        const persistRun = this.writeQueue.then(async () => {
+          const latestRes = await this.plugin.readCatalog();
+          if (!latestRes?.json) return;
+          try {
+            const latestParsed = JSON.parse(latestRes.json) as {
+              version?: number;
+            };
+            if (latestParsed.version === 2) {
+              return;
+            }
+          } catch {
+            return;
+          }
+          const latestMigrated = await this.loadCatalog(false);
+          await this.plugin.writeCatalog({
+            json: JSON.stringify(latestMigrated),
+          });
+        });
+        this.writeQueue = persistRun.then(
+          () => undefined,
+          () => undefined,
+        );
+        await persistRun;
+      }
+      return catalog;
     } catch {
       return emptyCatalog();
     }
@@ -728,7 +846,7 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
     mutator: (catalog: LocalCatalogState) => T | Promise<T>,
   ): Promise<T> {
     const run = this.writeQueue.then(async () => {
-      const latest = await this.loadCatalog();
+      const latest = await this.loadCatalog(false);
       const result = await mutator(latest);
       await this.plugin.writeCatalog({ json: JSON.stringify(latest) });
       return result;
@@ -850,42 +968,55 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
       throw new Error("QR payload must be a JSON object.");
     }
     const obj = parsed as Record<string, unknown>;
-    const host = typeof obj.host === "string" ? normalizeHost(obj.host) : "";
-    const port = assertValidPort(Number(obj.port));
     const token = typeof obj.token === "string" ? obj.token.trim() : "";
-    const hubName =
-      typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : host;
-
-    if (!host) {
-      throw new Error("QR payload is missing host.");
-    }
     if (!token) {
       throw new Error("QR payload is missing pairing token.");
     }
 
+    let baseUrl: string;
+    let host: string;
+    let port: number;
+    if (typeof obj.base_url === "string" && obj.base_url.trim()) {
+      const parsedUrl = parseServerUrl(obj.base_url);
+      baseUrl = parsedUrl.baseUrl;
+      host = parsedUrl.host;
+      port = parsedUrl.port;
+    } else {
+      host = typeof obj.host === "string" ? normalizeHost(obj.host) : "";
+      port = assertValidPort(Number(obj.port));
+      if (!host) {
+        throw new Error("QR payload is missing host.");
+      }
+      baseUrl = `http://${host}:${port}`;
+    }
+
+    const hubName =
+      typeof obj.name === "string" && obj.name.trim() ? obj.name.trim() : host;
+
     await this.mutateCatalog((catalog) => {
-      catalog.pairing = { host, port, token, hub_name: hubName };
+      catalog.pairing = {
+        base_url: baseUrl,
+        host,
+        port,
+        token,
+        hub_name: hubName,
+      };
     });
-    return { host, port, token, hubName };
+    return { baseUrl, host, port, token, hubName };
   }
 
-  async pairWithPin(
-    host: string,
-    port: number,
+  async pairWithUrlAndPin(
+    serverUrl: string,
     pin: string,
   ): Promise<PairingState> {
-    const cleanHost = normalizeHost(host);
-    if (!cleanHost) {
-      throw new Error("Host is required.");
-    }
-    const validPort = assertValidPort(Number(port));
+    const { baseUrl, host, port } = parseServerUrl(serverUrl);
     const cleanPin = pin.trim();
     if (!cleanPin) {
       throw new Error("Pairing PIN is required.");
     }
 
     const response = await this.fetchWithTimeout(
-      `http://${cleanHost}:${validPort}/api/pair/pin`,
+      `${baseUrl}/api/pair/pin`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -899,19 +1030,33 @@ export class AndroidBridgeAdapter implements PlatformAdapter {
     }>(response);
     const token = (data.token ?? "").trim();
     if (!token) {
-      throw new Error("PC Hub did not return a pairing token.");
+      throw new Error("Server did not return a pairing token.");
     }
-    const hubName = data.hub_name?.trim() || cleanHost;
+    const hubName = data.hub_name?.trim() || host;
 
     await this.mutateCatalog((catalog) => {
       catalog.pairing = {
-        host: cleanHost,
-        port: validPort,
+        base_url: baseUrl,
+        host,
+        port,
         token,
         hub_name: hubName,
       };
     });
-    return { host: cleanHost, port: validPort, token, hubName };
+    return { baseUrl, host, port, token, hubName };
+  }
+
+  async pairWithPin(
+    host: string,
+    port: number,
+    pin: string,
+  ): Promise<PairingState> {
+    const cleanHost = normalizeHost(host);
+    if (!cleanHost) {
+      throw new Error("Host is required.");
+    }
+    const validPort = assertValidPort(Number(port));
+    return this.pairWithUrlAndPin(`http://${cleanHost}:${validPort}`, pin);
   }
 
   async clearPairing(): Promise<void> {

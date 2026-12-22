@@ -19,7 +19,8 @@ Valo Univr is a cross-platform, spoiler-free VALORANT VOD library and local sync
 | `hub/` | Python 3.12 FastAPI backend, SQLite repository, VLR scraper, YouTube downloader worker, mDNS broadcaster, pairing auth, media streaming, and APK update endpoints. |
 | `ui/` | Shared React, TypeScript, Vite, and Tailwind frontend used by the desktop shell and Android app. |
 | `desktop/` | Cross-platform Electron shell that manages the `valo-hub` lifecycle and packages Linux AppImage and Windows NSIS/portable installers. |
-| `mobile/` | Capacitor Android wrapper with native Kotlin resumable downloads, foreground sync service, local HTTP range server, mDNS discovery, and SHA-256 APK update verification. |
+| `mobile/` | Capacitor Android wrapper with native Kotlin resumable downloads, foreground sync service, local HTTP range server, mDNS discovery, Tailscale HTTPS routing, and SHA-256 APK update verification. |
+| `deploy/pi5/` | Raspberry Pi 5 always-on server installer (`install-pi5.sh`), `systemd` service template, PC-to-Pi migration script (`migrate-from-pc.sh`), and Tailscale HTTPS guide. |
 | `scripts/` | Build and release helpers (`build_hub_binary.py` and `publish_apk.py`). |
 
 ## Quick Start
@@ -89,6 +90,12 @@ valo-hub --host 0.0.0.0 --port 8742
 
 Pass `--no-mdns` to disable `_valounivr._tcp.local.` advertisement.
 
+## Raspberry Pi 5 Always-On Server (24/7 Remote Access)
+
+Valo Univr can run 24/7 on a Raspberry Pi 5 behind **Tailscale HTTPS** so you can browse, stream, queue downloads from your PC browser/desktop anywhere, and offline-sync 1080p HD VODs to your Android phone over Wi-Fi or cellular.
+
+See the complete setup and migration guide in [deploy/pi5/README.md](deploy/pi5/README.md).
+
 ## Same-Wi-Fi Sync and QR Pairing
 
 1. Connect the PC running Valo Univr and the Android phone to the same Wi-Fi network.
@@ -125,7 +132,7 @@ python3 scripts/publish_apk.py \
   --release-notes "Updated offline sync."
 ```
 
-`publish_apk.py` atomically copies the APK into `<data_dir>/apk-releases/`, computes its SHA-256 digest and byte size, and writes `latest.json`. Pass `--data-dir <path>` to override `VALO_UNIVR_DATA_DIR`.
+`publish_apk.py` atomically copies the APK into `<data_dir>/apk-releases/`, computes its SHA-256 digest and byte size, and writes `latest.json`. Pass `--data-dir <path>` to override `VALO_UNIVR_DATA_DIR`, or pass `--ssh-target user@pi-host --remote-data-dir /srv/valo-univr` to publish atomically onto a remote Raspberry Pi 5 server.
 
 ### Optional CI release signing
 

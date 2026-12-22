@@ -934,7 +934,7 @@ def test_auth_health_and_settings_isolation(app_and_client, tmp_path: Path) -> N
     sdata = gs.json()
     assert "pair_token" not in sdata
     assert "pair_pin" not in sdata
-    assert sdata["mobile_quality"] == "720p_mobile"
+    assert sdata["mobile_quality"] == "original"
 
     ps = loopback_client.patch(
         "/api/settings",

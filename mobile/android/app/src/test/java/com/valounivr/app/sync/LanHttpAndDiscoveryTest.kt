@@ -132,4 +132,25 @@ class LanHttpAndDiscoveryTest {
         )
         assertNull(wrongApp)
     }
+
+    @Test
+    fun detectsTailscaleHostsAndDoesNotBindThemToWifiOrRequireWifiInErrors() {
+        assertFalse(LanHttpClient.isPrivateLanHost("100.64.12.5"))
+        assertFalse(LanHttpClient.isPrivateLanHost("100.127.255.254"))
+        assertFalse(LanHttpClient.isPrivateLanHost("valo-pi.tail123.ts.net"))
+        assertTrue(LanHttpClient.isTailscaleHost("100.64.12.5"))
+        assertTrue(LanHttpClient.isTailscaleHost("100.100.5.9"))
+        assertTrue(LanHttpClient.isTailscaleHost("valo-pi.tail123.ts.net"))
+        assertFalse(LanHttpClient.isTailscaleHost("192.168.1.147"))
+        assertFalse(LanHttpClient.isTailscaleHost("100.63.0.1"))
+        assertFalse(LanHttpClient.isTailscaleHost("100.128.0.1"))
+
+        val tsTimeout = LanHttpClient.formatNetworkError(
+            url = "https://valo-pi.tail123.ts.net/api/health",
+            error = SocketTimeoutException("timeout"),
+            wifiConnected = false,
+        )
+        assertTrue(tsTimeout.contains("Tailscale", ignoreCase = true))
+        assertFalse(tsTimeout.contains("Wi-Fi", ignoreCase = true))
+    }
 }

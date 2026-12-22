@@ -23,7 +23,9 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
   >(null);
   const timerRef = useRef<number | null>(null);
 
-  const lanUrl = `http://${pairInfo.host}:${pairInfo.port}`;
+  const serverUrl =
+    pairInfo.base_url?.trim() || `http://${pairInfo.host}:${pairInfo.port}`;
+  const isHttpsRemote = serverUrl.toLowerCase().startsWith("https://");
   const firewallCommand =
     pairInfo.firewall_command ??
     `sudo ufw allow ${pairInfo.port}/tcp && sudo ufw allow 8743/udp`;
@@ -64,13 +66,16 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
         <div className="flex items-center gap-2 text-primary">
           <Wifi className="h-4 w-4" />
           <span className="font-heading text-xs font-bold uppercase tracking-wider">
-            Local Network Sync
+            {isHttpsRemote ? "Remote Server Sync" : "Local Network Sync"}
           </span>
         </div>
-        <CardTitle className="text-xl">Wi-Fi Sync &amp; Pairing</CardTitle>
+        <CardTitle className="text-xl">
+          {isHttpsRemote ? "Server Sync & Pairing" : "Wi-Fi Sync & Pairing"}
+        </CardTitle>
         <CardDescription>
-          Copy the QR payload and paste it in the Android companion app on the
-          same Wi-Fi network, or use mDNS discovery and the 6-digit PIN.
+          {isHttpsRemote
+            ? "Copy the QR payload or enter this Tailscale HTTPS URL and 6-digit PIN in the Android app to sync offline matches from anywhere."
+            : "Copy the QR payload and paste it in the Android companion app on the same Wi-Fi network, or use mDNS discovery and the 6-digit PIN."}
         </CardDescription>
       </CardHeader>
 
@@ -130,17 +135,17 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
 
           <div className="space-y-1.5">
             <span className="block text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              LAN URL
+              {isHttpsRemote ? "Server URL" : "LAN URL"}
             </span>
             <div className="flex items-stretch gap-2">
               <div className="flex min-w-0 flex-1 items-center overflow-x-auto border border-border bg-background px-3 py-2 font-mono text-sm tabular-nums text-foreground">
-                {lanUrl}
+                {serverUrl}
               </div>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => handleCopy("url", lanUrl)}
+                onClick={() => handleCopy("url", serverUrl)}
                 className={cn(
                   "h-auto shrink-0 rounded-none border px-3 text-xs",
                   copiedField === "url"
@@ -199,53 +204,55 @@ export function QrPairingCard({ pairInfo, className }: QrPairingCardProps) {
           </div>
         </div>
 
-        <div
-          className={cn(
-            "space-y-2.5 border bg-background p-3 text-xs leading-relaxed text-muted-foreground",
-            pairInfo.firewall_active
-              ? "border-primary"
-              : "border-border",
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-semibold uppercase tracking-wider text-foreground">
-              {pairInfo.firewall_active
-                ? "Firewall Active"
-                : "Firewall Setup"}
+        {!isHttpsRemote && (
+          <div
+            className={cn(
+              "space-y-2.5 border bg-background p-3 text-xs leading-relaxed text-muted-foreground",
+              pairInfo.firewall_active
+                ? "border-primary"
+                : "border-border",
+            )}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-semibold uppercase tracking-wider text-foreground">
+                {pairInfo.firewall_active
+                  ? "Firewall Active"
+                  : "Firewall Setup"}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => handleCopy("firewall", firewallCommand)}
+                className={cn(
+                  "h-7 rounded-none border px-2.5 text-[11px]",
+                  copiedField === "firewall"
+                    ? "border-primary bg-surface text-primary hover:bg-surface-hover"
+                    : "border-border bg-surface text-foreground hover:bg-surface-hover",
+                )}
+              >
+                {copiedField === "firewall" ? (
+                  <>
+                    <Check className="h-3 w-3" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Copy Command</span>
+                  </>
+                )}
+              </Button>
+            </div>
+            <p className="tabular-nums">
+              Allow inbound TCP port {pairInfo.port} and UDP discovery port 8743
+              so your phone can discover and reach this PC Hub over Wi-Fi.
             </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => handleCopy("firewall", firewallCommand)}
-              className={cn(
-                "h-7 rounded-none border px-2.5 text-[11px]",
-                copiedField === "firewall"
-                  ? "border-primary bg-surface text-primary hover:bg-surface-hover"
-                  : "border-border bg-surface text-foreground hover:bg-surface-hover",
-              )}
-            >
-              {copiedField === "firewall" ? (
-                <>
-                  <Check className="h-3 w-3" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3 w-3" />
-                  <span>Copy Command</span>
-                </>
-              )}
-            </Button>
+            <pre className="overflow-x-auto border border-border bg-surface px-2.5 py-2 font-mono text-[11px] tabular-nums text-foreground">
+              {firewallCommand}
+            </pre>
           </div>
-          <p className="tabular-nums">
-            Allow inbound TCP port {pairInfo.port} and UDP discovery port 8743
-            so your phone can discover and reach this PC Hub over Wi-Fi.
-          </p>
-          <pre className="overflow-x-auto border border-border bg-surface px-2.5 py-2 font-mono text-[11px] tabular-nums text-foreground">
-            {firewallCommand}
-          </pre>
-        </div>
+        )}
       </CardContent>
     </Card>
   );

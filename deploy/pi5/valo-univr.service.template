@@ -1,0 +1,23 @@
+[Unit]
+Description=Valo Univr Always-On VOD Hub Server
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__INSTALL_DIR__
+Environment=VALO_UNIVR_DATA_DIR=__DATA_DIR__
+Environment=XDG_CACHE_HOME=__DATA_DIR__/cache
+Environment=PATH=__EXTRA_PATH__:/usr/local/bin:/usr/bin:/bin
+ExecStart=__INSTALL_DIR__/hub/.venv/bin/valo-hub --host __BIND_HOST__ --port __PORT__ --server-mode --ui-dist __INSTALL_DIR__/ui/dist --import-dir __IMPORT_DIR__ __PUBLIC_URL_ARG__ --no-mdns
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=__DATA_DIR__ __IMPORT_DIR__
+
+[Install]
+WantedBy=multi-user.target

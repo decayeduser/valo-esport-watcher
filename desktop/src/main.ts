@@ -12,6 +12,7 @@ import path from "node:path";
 import { resolveDataDir } from "./dataDir";
 import { buildErrorPageHtml } from "./errorPage";
 import { HubManager, HubStartupError } from "./hubManager";
+import { resolveRemoteServerUrl, saveRemoteServerUrl } from "./remoteConfig";
 import {
   createUiStaticServer,
   getAllowedDevUrl,
@@ -25,8 +26,13 @@ let uiServer: http.Server | null = null;
 let uiOrigin: string | null = null;
 let activeDevOrigin: string | null = null;
 let activeErrorPageUrl: string | null = null;
+let activeRemoteServerUrl: string | null = null;
 let isQuitting = false;
 let isBooting = false;
+
+function getRemoteConfigPath(): string {
+  return path.join(app.getPath("userData"), "remote-server.json");
+}
 
 const hubManager = new HubManager({
   isPackaged: app.isPackaged,
@@ -147,7 +153,15 @@ async function bootHubAndLoadUi(): Promise<void> {
   if (!mainWindow || isBooting) return;
   isBooting = true;
   try {
-    await hubManager.start();
+    activeRemoteServerUrl = resolveRemoteServerUrl(
+      getRemoteConfigPath(),
+      process.env,
+    );
+    if (activeRemoteServerUrl) {
+      await hubManager.stop();
+    } else {
+      await hubManager.start();
+    }
     const devUrl = getAllowedDevUrl(process.env, app.isPackaged);
     if (devUrl) {
       activeDevOrigin = new URL(devUrl).origin;
@@ -172,12 +186,41 @@ async function bootHubAndLoadUi(): Promise<void> {
 function registerIpcHandlers(): void {
   ipcMain.handle("valo:get-hub-base-url", (event) => {
     assertTrustedUiSender(event);
+    if (activeRemoteServerUrl) {
+      return activeRemoteServerUrl;
+    }
     const baseUrl = hubManager.getBaseUrl();
     if (!baseUrl) {
       throw new Error("Hub backend is not running.");
     }
     return baseUrl;
   });
+
+  ipcMain.handle("valo:get-remote-server-url", (event) => {
+    assertTrustedUiSender(event);
+    return activeRemoteServerUrl;
+  });
+
+  ipcMain.handle(
+    "valo:set-remote-server-url",
+    async (event, rawUrl: string | null) => {
+      assertTrustedUiSender(event);
+      const saved = saveRemoteServerUrl(getRemoteConfigPath(), rawUrl);
+      if (saved) {
+        activeRemoteServerUrl = saved;
+        await hubManager.stop();
+        return saved;
+      }
+      activeRemoteServerUrl = resolveRemoteServerUrl(
+        getRemoteConfigPath(),
+        process.env,
+      );
+      if (!activeRemoteServerUrl) {
+        await hubManager.start();
+      }
+      return activeRemoteServerUrl;
+    },
+  );
 
   ipcMain.handle("valo:pick-local-video-file", async (event) => {
     assertTrustedUiSender(event);

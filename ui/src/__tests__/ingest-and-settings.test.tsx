@@ -800,4 +800,102 @@ describe("IngestPage and SettingsPage", () => {
     ).toBeVisible();
     expect(document.body.textContent ?? "").not.toContain("!");
   });
+
+  it("displays Tailscale HTTPS base_url on QrPairingCard without local LAN firewall box and supports Sign Out", async () => {
+    window.localStorage.clear();
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/settings")) {
+        return new Response(JSON.stringify(DEFAULT_SETTINGS), { status: 200 });
+      }
+      if (url.endsWith("/api/health")) {
+        return new Response(JSON.stringify(DEFAULT_HEALTH), { status: 200 });
+      }
+      if (url.endsWith("/api/pair/info")) {
+        return new Response(
+          JSON.stringify({
+            ...DEFAULT_PAIR_INFO,
+            base_url: "https://valo-pi.tail123.ts.net",
+            firewall_active: true,
+            firewall_command: "sudo ufw allow 8742/tcp",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/pair/logout")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const adapter = new PcHttpAdapter("https://valo-pi.tail123.ts.net", fetchMock);
+    adapter.setAuthToken("active-pi-token");
+
+    renderPage(adapter, "/settings");
+
+    expect(
+      await screen.findByText("https://valo-pi.tail123.ts.net"),
+    ).toBeVisible();
+    expect(screen.queryByText(/sudo ufw allow/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /sign out/i }),
+    ).toBeVisible();
+    expect(document.body.textContent ?? "").not.toContain("!");
+    window.localStorage.clear();
+  });
+
+  it("shows RemoteAuthGate PIN Sign-In when server requires auth and unlocks on valid PIN", async () => {
+    window.localStorage.clear();
+    const { RemoteAuthGate } = await import("@/components/RemoteAuthGate");
+    const user = userEvent.setup();
+    let authed = false;
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/pair/status")) {
+        return new Response(
+          JSON.stringify({
+            auth_required: true,
+            authenticated: authed,
+            hub_name: "valo-pi5",
+            server_mode: true,
+            version: "0.1.0",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/api/pair/pin")) {
+        authed = true;
+        return new Response(
+          JSON.stringify({ token: "pi-session-token", hub_name: "valo-pi5" }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const adapter = new PcHttpAdapter("https://valo-pi.tail123.ts.net", fetchMock);
+
+    render(
+      <AdapterProvider adapter={adapter}>
+        <MemoryRouter>
+          <RemoteAuthGate>
+            <div>UNLOCKED_CONTENT</div>
+          </RemoteAuthGate>
+        </MemoryRouter>
+      </AdapterProvider>,
+    );
+
+    expect(
+      await screen.findByText(/connect to valo univr server/i),
+    ).toBeVisible();
+    expect(screen.queryByText("UNLOCKED_CONTENT")).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/6-digit pairing pin/i), "482910");
+    await user.click(screen.getByRole("button", { name: /sign in/i }));
+
+    expect(await screen.findByText("UNLOCKED_CONTENT")).toBeVisible();
+    expect(adapter.getAuthToken()).toBe("pi-session-token");
+    expect(document.body.textContent ?? "").not.toContain("!");
+    window.localStorage.clear();
+  });
 });

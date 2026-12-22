@@ -300,9 +300,9 @@ describe("AndroidBridgeAdapter", () => {
         items: [
           expect.objectContaining({
             mapId: "261220194821",
-            url: "http://192.168.1.44:8742/api/media/261220194821/video?variant=mobile",
+            url: "http://192.168.1.44:8742/api/media/261220194821/video?variant=original",
             token: "secret-tok",
-            expectedSha256: "mobsha1",
+            expectedSha256: "pcsha1",
           }),
         ],
       }),
@@ -677,9 +677,15 @@ describe("AndroidBridgeAdapter", () => {
   it("keeps mapId in synced_offloaded when redownloadVideo queueing fails", async () => {
     const map1 = makeMap({ id: "261220194821", map_number: 1 });
     const initialCatalog = {
-      version: 1,
+      version: 2,
       last_sync_at: "2026-12-21T08:00:00Z",
-      pairing: { host: "192.168.1.44", port: 8742, token: "tok", hub_name: "VALO-DESK" },
+      pairing: {
+        base_url: "http://192.168.1.44:8742",
+        host: "192.168.1.44",
+        port: 8742,
+        token: "tok",
+        hub_name: "VALO-DESK",
+      },
       settings: {
         mobile_quality: "720p_mobile",
         pc_max_height: "1080",
@@ -808,9 +814,15 @@ describe("SyncPage", () => {
     });
 
     const initialCatalog = {
-      version: 1,
+      version: 2,
       last_sync_at: "2026-12-21T08:00:00Z",
-      pairing: { host: "192.168.1.44", port: 8742, token: "tok", hub_name: "VALO-DESK" },
+      pairing: {
+        base_url: "http://192.168.1.44:8742",
+        host: "192.168.1.44",
+        port: 8742,
+        token: "tok",
+        hub_name: "VALO-DESK",
+      },
       settings: {
         mobile_quality: "720p_mobile",
         pc_max_height: "1080",
@@ -921,12 +933,14 @@ describe("SyncPage", () => {
       expect(screen.getByText(/unpaired/i)).toBeInTheDocument();
     });
 
-    // Discover PCs fills manual form on click
+    // Discover PCs fills Server URL form on click
     await user.click(screen.getByRole("button", { name: /discover pcs/i }));
     const foundHub = await screen.findByRole("button", { name: /VALO-DESK/i });
     await user.click(foundHub);
 
-    expect(screen.getByLabelText(/host/i)).toHaveValue("192.168.1.44");
+    expect(screen.getByLabelText(/server url/i)).toHaveValue(
+      "http://192.168.1.44:8742",
+    );
     await user.type(screen.getByLabelText(/6-digit pin/i), "123456");
     await user.click(screen.getByRole("button", { name: /pair with pin/i }));
 
@@ -1130,9 +1144,9 @@ describe("SyncPage", () => {
     });
 
     await user.click(changePairingBtn);
-    const hostInput = screen.getByLabelText(/host/i);
-    expect(hostInput).toHaveValue("192.168.1.44");
-    expect(hostInput).toHaveFocus();
+    const serverUrlInput = screen.getByLabelText(/server url/i);
+    expect(serverUrlInput).toHaveValue("http://192.168.1.44:8742");
+    expect(serverUrlInput).toHaveFocus();
 
     await user.click(wifiSettingsBtn);
     expect(openWifiSettings).toHaveBeenCalledTimes(1);
@@ -1216,5 +1230,144 @@ describe("SyncPage", () => {
     await expect(abortingAdapter.getHealth()).rejects.toThrow(
       /timed out connecting to http:\/\/192\.168\.1\.147:8742/i,
     );
+  });
+
+  it("pairs via HTTPS Tailscale base_url in QR or URL+PIN and persists v2 catalog", async () => {
+    const fake = createFakePlugin();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://valo-pi.tail123.ts.net/api/pair/pin") {
+        return jsonResponse({ token: "ts-pin-tok", hub_name: "valo-pi5" });
+      }
+      if (url === "https://valo-pi.tail123.ts.net/api/health") {
+        return jsonResponse({
+          status: "ok",
+          version: "0.2.0",
+          hub_name: "valo-pi5",
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    const adapter = new AndroidBridgeAdapter({
+      plugin: fake.plugin,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const qrPaired = await adapter.pairWithQr(
+      JSON.stringify({
+        base_url: "https://valo-pi.tail123.ts.net",
+        token: "qr-tok",
+        name: "pi5",
+      }),
+    );
+    expect(qrPaired.baseUrl).toBe("https://valo-pi.tail123.ts.net");
+    expect(fake.getCatalog().version).toBe(2);
+    expect(fake.getCatalog().pairing.base_url).toBe(
+      "https://valo-pi.tail123.ts.net",
+    );
+
+    const pinPaired = await adapter.pairWithUrlAndPin(
+      "https://valo-pi.tail123.ts.net/",
+      "123456",
+    );
+    expect(pinPaired.baseUrl).toBe("https://valo-pi.tail123.ts.net");
+    expect(pinPaired.token).toBe("ts-pin-tok");
+    expect(pinPaired.hubName).toBe("valo-pi5");
+
+    // Bare *.ts.net hostname without scheme defaults to https:// (port 443), not http://:8742
+    const barePaired = await adapter.pairWithUrlAndPin(
+      "valo-pi.tail123.ts.net",
+      "123456",
+    );
+    expect(barePaired.baseUrl).toBe("https://valo-pi.tail123.ts.net");
+    expect(barePaired.port).toBe(443);
+
+    const health = await adapter.getHealth();
+    expect(health.hub_name).toBe("valo-pi5");
+  });
+
+  it("migrates legacy v1 catalog to v2 once, flipping mobile_quality to original while honoring later toggles", async () => {
+    const v1Catalog = {
+      version: 1,
+      last_sync_at: "2026-12-21T08:00:00Z",
+      pairing: {
+        host: "192.168.1.44",
+        port: 8742,
+        token: "legacy-tok",
+        hub_name: "VALO-DESK",
+      },
+      settings: {
+        mobile_quality: "720p_mobile",
+        pc_max_height: "1080",
+        spoiler_shield_default: true,
+        hide_duration_in_spoiler: true,
+        hub_port: 8742,
+      },
+      series: {},
+      map_videos: {},
+      player_stats: {},
+      watch_progress: {},
+      synced_offloaded: [],
+      latest_apk: null,
+    };
+
+    const fake = createFakePlugin({ catalogJson: JSON.stringify(v1Catalog) });
+    const adapter = new AndroidBridgeAdapter({ plugin: fake.plugin });
+
+    const snap = await adapter.getLocalCatalogSnapshot();
+    expect(snap.settings.mobile_quality).toBe("original");
+    expect(snap.pairing?.baseUrl).toBe("http://192.168.1.44:8742");
+    expect(snap.pairing?.token).toBe("legacy-tok");
+
+    // Persisted catalog must now be version 2
+    expect(fake.getCatalog().version).toBe(2);
+    expect(fake.getCatalog().settings.mobile_quality).toBe("original");
+
+    // Subsequent explicit toggle back to 720p_mobile must be preserved
+    await adapter.updateSettings({ mobile_quality: "720p_mobile" });
+    const snapAfterToggle = await adapter.getLocalCatalogSnapshot();
+    expect(snapAfterToggle.settings.mobile_quality).toBe("720p_mobile");
+    expect(fake.getCatalog().version).toBe(2);
+  });
+
+  it("pairs over Tailscale HTTPS URL from SyncPage Server URL input with zero exclamation marks", async () => {
+    const fake = createFakePlugin();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "https://valo-pi.tail123.ts.net/api/pair/pin") {
+        return jsonResponse({ token: "ts-tok", hub_name: "valo-pi5" });
+      }
+      if (url === "https://valo-pi.tail123.ts.net/api/health") {
+        return jsonResponse({
+          status: "ok",
+          version: "0.2.0",
+          hub_name: "valo-pi5",
+        });
+      }
+      return jsonResponse({}, 404);
+    });
+    const adapter = new AndroidBridgeAdapter({
+      plugin: fake.plugin,
+      fetchImpl: fetchMock as typeof fetch,
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderSyncPage(adapter);
+
+    await waitFor(() => {
+      expect(screen.getByText(/unpaired/i)).toBeInTheDocument();
+    });
+
+    const urlInput = screen.getByLabelText(/server url/i);
+    await user.clear(urlInput);
+    await user.type(urlInput, "https://valo-pi.tail123.ts.net");
+    await user.type(screen.getByLabelText(/6-digit pin/i), "482910");
+    await user.click(screen.getByRole("button", { name: /pair with pin/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/connected/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText("https://valo-pi.tail123.ts.net")).toBeVisible();
+    expect(container.textContent ?? "").not.toContain("!");
   });
 });

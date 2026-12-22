@@ -54,6 +54,7 @@ export function ConnectionErrorPrompt({
   const targetHref =
     settingsHref ??
     (activeRuntime === "android" ? "/sync" : "/settings?focus=hub-connection");
+  const isRemoteTailscaleError = /tailscale|\.ts\.net|https:\/\//i.test(error);
 
   return (
     <div
@@ -64,20 +65,34 @@ export function ConnectionErrorPrompt({
         <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-destructive" />
         <div className="min-w-0 space-y-1.5">
           <p className="font-heading text-base font-bold uppercase tracking-wider text-foreground">
-            Cannot reach PC Hub
+            {isRemoteTailscaleError
+              ? "Cannot reach Valo Univr Server"
+              : "Cannot reach PC Hub"}
           </p>
           {activeRuntime === "android" ? (
-            <p className="text-sm text-muted-foreground">
-              Verify your phone and PC are on the same Wi-Fi network, the PC Hub
-              is running, your PC firewall allows TCP port{" "}
-              <span className="font-mono tabular-nums text-foreground">8742</span>
-              , and the Host IP and Port in Pairing Settings match your PC.
-            </p>
+            isRemoteTailscaleError ? (
+              <p className="text-sm text-muted-foreground">
+                Verify Tailscale is connected on your phone and Raspberry Pi 5,
+                the Valo Univr server is running, and the Server URL in Pairing
+                Settings matches your Tailscale HTTPS address.
+              </p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Verify your phone and PC are on the same Wi-Fi network (or
+                connect via Tailscale), the Hub is running, your firewall allows
+                TCP port{" "}
+                <span className="font-mono tabular-nums text-foreground">
+                  8742
+                </span>
+                , and the Server URL in Pairing Settings is correct.
+              </p>
+            )
           ) : (
             <p className="text-sm text-muted-foreground">
               Start the local Hub server (
               <span className="font-mono text-foreground">valo-hub</span>) or
-              update the Hub URL and port in Settings to match your running Hub.
+              update the Hub URL and port in Settings to match your running
+              local or Raspberry Pi 5 server.
             </p>
           )}
           <p className="font-mono text-xs text-muted-foreground">
@@ -114,18 +129,20 @@ export function ConnectionErrorPrompt({
           </Button>
         )}
 
-        {activeRuntime === "android" && onOpenWifiSettings && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onOpenWifiSettings}
-            className="rounded-none"
-          >
-            <Wifi className="h-3.5 w-3.5" />
-            <span>Open Wi-Fi Settings</span>
-          </Button>
-        )}
+        {activeRuntime === "android" &&
+          onOpenWifiSettings &&
+          !isRemoteTailscaleError && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onOpenWifiSettings}
+              className="rounded-none"
+            >
+              <Wifi className="h-3.5 w-3.5" />
+              <span>Open Wi-Fi Settings</span>
+            </Button>
+          )}
 
         {onRetry && (
           <Button

@@ -102,13 +102,12 @@ export function SyncPage() {
   });
   const [connected, setConnected] = useState<boolean>(false);
   const [apkInfo, setApkInfo] = useState<ApkUpdateCheckResult | null>(null);
-  const [quality, setQuality] = useState<MobileQuality>("720p_mobile");
+  const [quality, setQuality] = useState<MobileQuality>("original");
 
   const [discoveredHubs, setDiscoveredHubs] = useState<DiscoveredHub[]>([]);
   const [discovering, setDiscovering] = useState(false);
   const [qrInput, setQrInput] = useState("");
-  const [manualHost, setManualHost] = useState("");
-  const [manualPort, setManualPort] = useState("8742");
+  const [serverUrl, setServerUrl] = useState("");
   const [manualPin, setManualPin] = useState("");
 
   const [selectiveMode, setSelectiveMode] = useState<SelectiveMode>("series");
@@ -121,7 +120,7 @@ export function SyncPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const manualHostInputRef = useRef<HTMLInputElement | null>(null);
+  const serverUrlInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveSelectiveMode: SelectiveMode = spoilerShield
     ? "series"
@@ -279,7 +278,7 @@ export function SyncPage() {
     try {
       const pairing = await androidAdapter.pairWithQr(qrInput);
       setQrInput("");
-      setNotice(`Paired with ${pairing.hubName} at ${pairing.host}:${pairing.port}.`);
+      setNotice(`Paired with ${pairing.hubName} at ${pairing.baseUrl}.`);
       await refreshState(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid QR payload.");
@@ -294,13 +293,12 @@ export function SyncPage() {
     setNotice(null);
     setBusyAction("pair-pin");
     try {
-      const pairing = await androidAdapter.pairWithPin(
-        manualHost,
-        Number(manualPort),
+      const pairing = await androidAdapter.pairWithUrlAndPin(
+        serverUrl,
         manualPin,
       );
       setManualPin("");
-      setNotice(`Paired with ${pairing.hubName} at ${pairing.host}:${pairing.port}.`);
+      setNotice(`Paired with ${pairing.hubName} at ${pairing.baseUrl}.`);
       await refreshState(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Pairing with PIN failed.");
@@ -518,15 +516,10 @@ export function SyncPage() {
 
   const handleOpenPairingSettings = () => {
     const activePairing = snapshot?.pairing;
-    if (activePairing) {
-      if (!manualHost.trim()) {
-        setManualHost(activePairing.host);
-      }
-      if (!manualPort.trim() || manualPort === "8742") {
-        setManualPort(String(activePairing.port));
-      }
+    if (activePairing && !serverUrl.trim()) {
+      setServerUrl(activePairing.baseUrl);
     }
-    const input = manualHostInputRef.current;
+    const input = serverUrlInputRef.current;
     if (input) {
       if (typeof input.scrollIntoView === "function") {
         input.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -578,11 +571,12 @@ export function SyncPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-heading text-3xl font-bold uppercase tracking-wider text-foreground">
-            Wi-Fi Sync
+            Server Sync
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Pair with your PC Hub over local Wi-Fi to transfer VODs, watch
-            progress, and APK updates for offline viewing.
+            Pair with your Raspberry Pi 5 server over Tailscale HTTPS or a local
+            PC Hub over Wi-Fi to sync VODs, watch progress, and APK updates for
+            offline viewing.
           </p>
         </div>
 
@@ -636,8 +630,8 @@ export function SyncPage() {
             </div>
             <CardTitle className="text-xl">Pairing &amp; Status</CardTitle>
             <CardDescription>
-              Use the QR payload from your PC Hub Settings page, discover PCs on
-              your Wi-Fi network, or enter the host, port, and 6-digit PIN.
+              Enter your Tailscale HTTPS Server URL and 6-digit PIN, paste the
+              QR payload from Settings, or discover local PC Hubs on Wi-Fi.
             </CardDescription>
           </CardHeader>
 
@@ -649,7 +643,7 @@ export function SyncPage() {
                     {pairing.hubName}
                   </p>
                   <p className="font-mono text-xs tabular-nums text-muted-foreground">
-                    http://{pairing.host}:{pairing.port}
+                    {pairing.baseUrl}
                   </p>
                   {snapshot?.lastSyncAt && (
                     <p className="text-xs tabular-nums text-muted-foreground">
@@ -697,8 +691,7 @@ export function SyncPage() {
                           key={`${hub.host}:${hub.port}`}
                           type="button"
                           onClick={() => {
-                            setManualHost(hub.host);
-                            setManualPort(String(hub.port));
+                            setServerUrl(`http://${hub.host}:${hub.port}`);
                           }}
                           className="flex w-full items-center justify-between border border-border bg-background px-3 py-2.5 text-left transition-colors hover:bg-surface-hover"
                         >
@@ -740,45 +733,27 @@ export function SyncPage() {
                 </form>
               </div>
 
-              {/* Manual Host + Port + PIN */}
+              {/* Server URL + PIN */}
               <form onSubmit={(e) => void handlePairPin(e)} className="space-y-3">
                 <span className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Manual Pairing
+                  Server URL &amp; PIN Pairing
                 </span>
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="col-span-2 space-y-1">
-                    <label
-                      htmlFor="sync-manual-host"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Host
-                    </label>
-                    <Input
-                      ref={manualHostInputRef}
-                      id="sync-manual-host"
-                      type="text"
-                      placeholder="192.168.1.44"
-                      value={manualHost}
-                      onChange={(e) => setManualHost(e.target.value)}
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="sync-manual-port"
-                      className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
-                    >
-                      Port
-                    </label>
-                    <Input
-                      id="sync-manual-port"
-                      type="number"
-                      min={1}
-                      max={65535}
-                      className="tabular-nums"
-                      value={manualPort}
-                      onChange={(e) => setManualPort(e.target.value)}
-                    />
-                  </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="sync-server-url"
+                    className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                  >
+                    Server URL
+                  </label>
+                  <Input
+                    ref={serverUrlInputRef}
+                    id="sync-server-url"
+                    type="text"
+                    placeholder="https://valo-pi.tail.ts.net or http://192.168.1.44:8742"
+                    className="font-mono text-xs tabular-nums"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -803,7 +778,7 @@ export function SyncPage() {
                 <Button
                   type="submit"
                   disabled={
-                    !manualHost.trim() ||
+                    !serverUrl.trim() ||
                     !manualPin.trim() ||
                     busyAction === "pair-pin"
                   }

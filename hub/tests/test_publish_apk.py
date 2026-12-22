@@ -155,3 +155,84 @@ def test_publish_apk_rejects_invalid_inputs(
         *bad_args,
     )
     assert result.returncode != 0
+
+
+def test_publish_apk_remote_ssh_pushes_apk_before_latest_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("publish_apk_mod", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    source_apk = tmp_path / "app-debug.apk"
+    apk_bytes = b"PK\x03\x04PI5-APK-PAYLOAD" * 200
+    source_apk.write_bytes(apk_bytes)
+    local_data_dir = tmp_path / "local-stage"
+
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *args, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+
+    rc = mod.main(
+        [
+            "--apk",
+            str(source_apk),
+            "--version-code",
+            "2",
+            "--version-name",
+            "0.2.0",
+            "--release-notes",
+            "Pi 5 Tailscale sync",
+            "--data-dir",
+            str(local_data_dir),
+            "--ssh-target",
+            "pi@valo-pi.tail123.ts.net",
+            "--remote-data-dir",
+            "/srv/valo-univr",
+        ]
+    )
+    assert rc == 0
+    assert len(calls) >= 3
+
+    # Step 1: ssh creates remote apk-releases directory
+    assert calls[0][0] == "ssh"
+    assert "pi@valo-pi.tail123.ts.net" in calls[0]
+    assert "/srv/valo-univr/apk-releases" in " ".join(calls[0])
+
+    # Step 2+: scp uploads APK BEFORE latest.json
+    scp_calls = [c for c in calls if c[0] == "scp"]
+    assert len(scp_calls) == 2
+    assert scp_calls[0][1].endswith("valo-univr-0.2.0-v2.apk")
+    assert scp_calls[0][2].startswith("pi@valo-pi.tail123.ts.net:/srv/valo-univr/apk-releases/")
+    assert scp_calls[1][1].endswith("latest.json")
+    assert scp_calls[1][2].startswith("pi@valo-pi.tail123.ts.net:/srv/valo-univr/apk-releases/")
+
+    # Ordering guarantee: APK upload precedes latest.json upload (and any atomic rename)
+    apk_idx = calls.index(scp_calls[0])
+    latest_idx = calls.index(scp_calls[1])
+    assert apk_idx < latest_idx
+
+
+def test_publish_apk_rejects_remote_data_dir_without_ssh_target(tmp_path: Path):
+    source_apk = tmp_path / "app-debug.apk"
+    source_apk.write_bytes(b"PK\x03\x04TEST")
+
+    result = _run_publish(
+        "--apk",
+        str(source_apk),
+        "--version-code",
+        "2",
+        "--version-name",
+        "0.2.0",
+        "--remote-data-dir",
+        "/srv/valo-univr",
+    )
+    assert result.returncode != 0

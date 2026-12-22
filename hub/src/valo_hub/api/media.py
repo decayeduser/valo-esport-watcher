@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 
-from valo_hub.api.auth import require_lan_or_local_auth
+from valo_hub.api.auth import require_media_auth
 from valo_hub.models.ids import is_valid_video_id
 
 _STREAM_CHUNK_SIZE = 64 * 1024
@@ -17,7 +17,7 @@ _STREAM_CHUNK_SIZE = 64 * 1024
 router = APIRouter(
     prefix="/api/media",
     tags=["media"],
-    dependencies=[Depends(require_lan_or_local_auth)],
+    dependencies=[Depends(require_media_auth)],
 )
 
 

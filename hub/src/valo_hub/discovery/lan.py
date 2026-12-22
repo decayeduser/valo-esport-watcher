@@ -14,12 +14,21 @@ import threading
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from zeroconf import Error as ZeroconfError, NonUniqueNameException, ServiceInfo, Zeroconf
 
 from valo_hub import __version__
-from valo_hub.api.auth import require_loopback_only
+from valo_hub.api.auth import (
+    SESSION_COOKIE_NAME,
+    derive_session_cookie,
+    is_effective_local_request,
+    is_https_request,
+    is_loopback_client,
+    is_request_authenticated,
+    is_server_mode,
+    require_lan_or_local_auth,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -379,6 +388,34 @@ class LanDiscoveryResponder:
             thread.join(timeout=1.0)
 
 
+def _normalize_public_url(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().rstrip("/")
+    if not cleaned:
+        return None
+    if cleaned.startswith(("http://", "https://")):
+        return cleaned
+    return None
+
+
+def _resolve_pair_base_url(request: Request, host: str, port: int) -> str:
+    explicit = _normalize_public_url(getattr(request.app.state, "public_url", None))
+    if explicit is not None:
+        return explicit
+
+    forwarded_host = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if forwarded_host and forwarded_proto in ("http", "https"):
+        return f"{forwarded_proto}://{forwarded_host}".rstrip("/")
+
+    req_host = (request.headers.get("host") or "").strip()
+    if req_host and is_https_request(request):
+        return f"https://{req_host}".rstrip("/")
+
+    return f"http://{host}:{int(port)}"
+
+
 def build_pair_info(
     host: str,
     port: int,
@@ -386,15 +423,24 @@ def build_pair_info(
     pin: str,
     hub_name: str,
     *,
+    base_url: str | None = None,
     firewall_active: bool | None = None,
     firewall_command: str | None = None,
 ) -> dict[str, Any]:
+    resolved_base_url = _normalize_public_url(base_url) or f"http://{host}:{int(port)}"
     qr_payload = json.dumps(
-        {"host": host, "port": int(port), "token": token, "name": hub_name},
+        {
+            "base_url": resolved_base_url,
+            "host": host,
+            "port": int(port),
+            "token": token,
+            "name": hub_name,
+        },
         separators=(",", ":"),
         sort_keys=True,
     )
     info: dict[str, Any] = {
+        "base_url": resolved_base_url,
         "host": host,
         "port": int(port),
         "token": token,
@@ -444,7 +490,19 @@ class PinRateLimiter:
             return True
 
 
-@router.get("/info", dependencies=[Depends(require_loopback_only)])
+@router.get("/status")
+async def get_pair_status(request: Request) -> dict[str, Any]:
+    effective_local = is_effective_local_request(request)
+    return {
+        "auth_required": not effective_local,
+        "authenticated": is_request_authenticated(request, allow_media_query_token=False),
+        "hub_name": socket.gethostname(),
+        "server_mode": is_server_mode(request),
+        "version": __version__,
+    }
+
+
+@router.get("/info", dependencies=[Depends(require_lan_or_local_auth)])
 async def get_pair_info(request: Request) -> dict[str, Any]:
     settings = request.app.state.repo.get_settings()
     port = getattr(request.app.state, "hub_port", None) or int(
@@ -452,6 +510,7 @@ async def get_pair_info(request: Request) -> dict[str, Any]:
     )
     host = detect_lan_ip()
     hub_name = socket.gethostname()
+    base_url = _resolve_pair_base_url(request, host, port)
     firewall_active, firewall_command = detect_firewall_info(port)
     return build_pair_info(
         host=host,
@@ -459,6 +518,7 @@ async def get_pair_info(request: Request) -> dict[str, Any]:
         token=settings.get("pair_token", ""),
         pin=settings.get("pair_pin", ""),
         hub_name=hub_name,
+        base_url=base_url,
         firewall_active=firewall_active,
         firewall_command=firewall_command,
     )
@@ -468,10 +528,20 @@ async def get_pair_info(request: Request) -> dict[str, Any]:
 async def pair_with_pin(
     payload: PinPairRequest,
     request: Request,
+    response: Response,
 ) -> dict[str, Any]:
     client_ip = request.client.host if request.client and request.client.host else "unknown"
+    rate_limit_key = client_ip
+    if is_loopback_client(client_ip):
+        forwarded_parts = [
+            part.strip()
+            for part in (request.headers.get("x-forwarded-for") or "").split(",")
+            if part.strip()
+        ]
+        if forwarded_parts:
+            rate_limit_key = forwarded_parts[-1]
     limiter: PinRateLimiter = request.app.state.pin_rate_limiter
-    if not limiter.allow(client_ip):
+    if not limiter.allow(rate_limit_key):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many pairing attempts. Try again later.",
@@ -492,7 +562,24 @@ async def pair_with_pin(
             detail="Invalid pairing PIN",
         )
 
+    token = settings.get("pair_token", "")
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=derive_session_cookie(token),
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(request),
+        path="/",
+        max_age=365 * 24 * 60 * 60,
+    )
+
     return {
-        "token": settings.get("pair_token", ""),
+        "token": token,
         "hub_name": socket.gethostname(),
     }
+
+
+@router.post("/logout")
+async def logout_pair_session(response: Response) -> dict[str, Any]:
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}

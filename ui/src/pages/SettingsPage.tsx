@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { FolderOpen, Link2, RefreshCw, Server } from "lucide-react";
+import { FolderOpen, Link2, LogOut, RefreshCw, Server } from "lucide-react";
 import { useLocation } from "react-router-dom";
 import { useAdapter } from "@/api/AdapterContext";
 import { DEFAULT_HUB_BASE_URL, PcHttpAdapter } from "@/api/pcAdapter";
 import { ConnectionErrorPrompt } from "@/components/ConnectionErrorPrompt";
 import { QrPairingCard } from "@/components/QrPairingCard";
+import { AUTH_STATE_CHANGED_EVENT } from "@/components/RemoteAuthGate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,17 +71,26 @@ export function SettingsPage() {
   const [hubUrlInput, setHubUrlInput] = useState<string>(DEFAULT_HUB_BASE_URL);
   const [hubUrlError, setHubUrlError] = useState<string | null>(null);
   const [hubUrlNotice, setHubUrlNotice] = useState<string | null>(null);
+  const [hasAuthToken, setHasAuthToken] = useState<boolean>(() =>
+    Boolean(pcAdapter?.getAuthToken()),
+  );
 
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!pcAdapter) return;
+    setHasAuthToken(Boolean(pcAdapter.getAuthToken()));
     let cancelled = false;
     void pcAdapter
       .getCurrentBaseUrl()
       .then((current) => {
         if (!cancelled) {
-          setHubUrlInput(current);
+          const displayUrl =
+            current ||
+            (typeof window !== "undefined" && window.location?.origin
+              ? window.location.origin
+              : DEFAULT_HUB_BASE_URL);
+          setHubUrlInput(displayUrl);
         }
       })
       .catch(() => {
@@ -197,9 +207,17 @@ export function SettingsPage() {
     setHubUrlError(null);
     setHubUrlNotice(null);
     try {
-      const normalized = pcAdapter.setCustomBaseUrl(hubUrlInput);
+      const trimmed = hubUrlInput.trim();
+      const desktopTarget = window.valoDesktop?.setRemoteServerUrl
+        ? await window.valoDesktop.setRemoteServerUrl(trimmed)
+        : trimmed;
+      const normalized = pcAdapter.setCustomBaseUrl(desktopTarget ?? trimmed);
+      setHasAuthToken(Boolean(pcAdapter.getAuthToken()));
       setHubUrlInput(normalized);
       setHubUrlNotice(`Connected target updated to ${normalized}.`);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(AUTH_STATE_CHANGED_EVENT));
+      }
       await loadAll();
     } catch (err) {
       setHubUrlError(extractErrorMessage(err));
@@ -210,9 +228,43 @@ export function SettingsPage() {
     if (!pcAdapter) return;
     setHubUrlError(null);
     setHubUrlNotice(null);
-    const fallback = pcAdapter.setCustomBaseUrl(null);
-    setHubUrlInput(fallback);
-    setHubUrlNotice(`Reset Hub URL to ${fallback}.`);
+    try {
+      if (window.valoDesktop?.setRemoteServerUrl) {
+        await window.valoDesktop.setRemoteServerUrl(null);
+      }
+      pcAdapter.setCustomBaseUrl(null);
+      setHasAuthToken(Boolean(pcAdapter.getAuthToken()));
+      const current = await pcAdapter.getCurrentBaseUrl();
+      const displayFallback =
+        current ||
+        (typeof window !== "undefined" && window.location?.origin
+          ? window.location.origin
+          : DEFAULT_HUB_BASE_URL);
+      setHubUrlInput(displayFallback);
+      setHubUrlNotice(`Reset Hub URL to ${displayFallback}.`);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(AUTH_STATE_CHANGED_EVENT));
+      }
+      await loadAll();
+    } catch (err) {
+      setHubUrlError(extractErrorMessage(err));
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!pcAdapter) return;
+    setHubUrlError(null);
+    setHubUrlNotice(null);
+    try {
+      await pcAdapter.logout();
+    } catch {
+      // Token is cleared locally even if the server cannot be reached.
+    }
+    setHasAuthToken(false);
+    setHubUrlNotice("Signed out of this server session.");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(AUTH_STATE_CHANGED_EVENT));
+    }
     await loadAll();
   };
 
@@ -286,8 +338,8 @@ export function SettingsPage() {
                 </div>
                 <CardTitle className="text-xl">Hub Connection</CardTitle>
                 <CardDescription>
-                  Point the web UI to your running local PC Hub address and
-                  port.
+                  Point the web UI to your local PC Hub or remote Raspberry Pi 5
+                  server URL.
                 </CardDescription>
               </CardHeader>
               <CardContent className="pt-5">
@@ -347,6 +399,17 @@ export function SettingsPage() {
                     >
                       Reset Default
                     </Button>
+                    {hasAuthToken && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => void handleSignOut()}
+                        className="rounded-none border-destructive text-destructive hover:bg-destructive hover:text-destructive-foreground"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>Sign Out</span>
+                      </Button>
+                    )}
                   </div>
                 </form>
               </CardContent>

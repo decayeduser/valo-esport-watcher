@@ -13,6 +13,8 @@ export type VideoVariant = "mobile" | "original";
 
 export interface ValoDesktopBridge {
   getHubBaseUrl(): Promise<string>;
+  getRemoteServerUrl?(): Promise<string | null>;
+  setRemoteServerUrl?(url: string | null): Promise<string | null>;
   pickLocalVideoFile(): Promise<string | null>;
   openDataFolder(): Promise<void>;
 }
@@ -429,12 +431,26 @@ export interface SettingsPatchPayload {
 export interface PairInfoResponse {
   host: string;
   port: number;
+  base_url?: string;
   token: string;
   pin: string;
   hub_name: string;
   qr_payload: string;
   firewall_active?: boolean | null;
   firewall_command?: string | null;
+}
+
+export interface PairStatusResponse {
+  auth_required: boolean;
+  authenticated: boolean;
+  hub_name: string;
+  server_mode: boolean;
+  version: string;
+}
+
+export interface PairPinResponse {
+  token: string;
+  hub_name: string;
 }
 
 export interface HealthResponse {

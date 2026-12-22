@@ -9,6 +9,8 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import subprocess
 import sys
 import tempfile
 
@@ -22,6 +24,8 @@ from valo_hub.models.schemas import ApkMeta  # noqa: E402
 
 CHUNK_SIZE = 64 * 1024
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_SAFE_SSH_TARGET_RE = re.compile(r"^[A-Za-z0-9._-]+(?:@[A-Za-z0-9._:-]+)?$")
+DEFAULT_REMOTE_DATA_DIR = "/srv/valo-univr"
 
 
 def _build_safe_file_name(version_name: str, version_code: int) -> str:
@@ -139,6 +143,80 @@ def publish_apk(
     return meta, dest_apk_path, latest_path
 
 
+def _validate_ssh_target(ssh_target: str) -> str:
+    cleaned = ssh_target.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or not _SAFE_SSH_TARGET_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(f"Invalid --ssh-target: {ssh_target!r}")
+    return cleaned
+
+
+def _validate_remote_data_dir(remote_data_dir: str) -> str:
+    cleaned = remote_data_dir.strip()
+    if not cleaned or "\n" in cleaned or "\r" in cleaned or "\x00" in cleaned:
+        raise ValueError(f"Invalid --remote-data-dir: {remote_data_dir!r}")
+    return cleaned.rstrip("/") or "/"
+
+
+def push_apk_over_ssh(
+    dest_apk_path: Path,
+    latest_path: Path,
+    *,
+    ssh_target: str,
+    remote_data_dir: str,
+) -> str:
+    target = _validate_ssh_target(ssh_target)
+    base_dir = _validate_remote_data_dir(remote_data_dir)
+    if not _SAFE_FILENAME_RE.fullmatch(dest_apk_path.name) or ".." in dest_apk_path.name:
+        raise ValueError(f"Unsafe APK filename: {dest_apk_path.name!r}")
+
+    remote_apk_dir = f"{base_dir}/apk-releases"
+    remote_apk_tmp = f"{remote_apk_dir}/.{dest_apk_path.name}.uploading"
+    remote_apk_final = f"{remote_apk_dir}/{dest_apk_path.name}"
+    remote_latest_tmp = f"{remote_apk_dir}/.latest.json.uploading"
+    remote_latest_final = f"{remote_apk_dir}/latest.json"
+
+    # 1. Ensure remote apk-releases directory exists.
+    subprocess.run(
+        ["ssh", "--", target, f"mkdir -p {shlex.quote(remote_apk_dir)}"],
+        check=True,
+    )
+
+    # 2. Upload APK first and move into final filename atomically before updating latest.json.
+    subprocess.run(
+        ["scp", str(dest_apk_path), f"{target}:{remote_apk_tmp}"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ssh",
+            "--",
+            target,
+            f"chmod 0644 {shlex.quote(remote_apk_tmp)} && mv -f {shlex.quote(remote_apk_tmp)} {shlex.quote(remote_apk_final)}",
+        ],
+        check=True,
+    )
+
+    # 3. Upload latest.json second and flip atomically so clients never fetch a partial APK.
+    subprocess.run(
+        ["scp", str(latest_path), f"{target}:{remote_latest_tmp}"],
+        check=True,
+    )
+    subprocess.run(
+        [
+            "ssh",
+            "--",
+            target,
+            f"chmod 0644 {shlex.quote(remote_latest_tmp)} && mv -f {shlex.quote(remote_latest_tmp)} {shlex.quote(remote_latest_final)}",
+        ],
+        check=True,
+    )
+    return remote_apk_final
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Copy a built APK into <data_dir>/apk-releases and update latest.json.",
@@ -171,11 +249,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "respecting VALO_UNIVR_DATA_DIR)."
         ),
     )
+    parser.add_argument(
+        "--ssh-target",
+        default=None,
+        type=str,
+        help=(
+            "Optional SSH destination (e.g. pi@valo-pi.tail.ts.net) to upload the "
+            "published APK and latest.json atomically to a remote Pi 5 server."
+        ),
+    )
+    parser.add_argument(
+        "--remote-data-dir",
+        default=None,
+        type=str,
+        help=(
+            "Remote VALO_UNIVR_DATA_DIR on the SSH host (defaults to /srv/valo-univr "
+            "when --ssh-target is provided)."
+        ),
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.remote_data_dir and not args.ssh_target:
+        print("error: --remote-data-dir requires --ssh-target", file=sys.stderr)
+        return 1
+
     try:
         meta, dest_apk_path, latest_path = publish_apk(
             args.apk,
@@ -184,15 +284,26 @@ def main(argv: list[str] | None = None) -> int:
             release_notes=args.release_notes,
             data_dir=args.data_dir,
         )
-    except (OSError, ValueError) as exc:
+        remote_apk_final: str | None = None
+        if args.ssh_target:
+            remote_apk_final = push_apk_over_ssh(
+                dest_apk_path,
+                latest_path,
+                ssh_target=args.ssh_target,
+                remote_data_dir=args.remote_data_dir or DEFAULT_REMOTE_DATA_DIR,
+            )
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(
+    summary = (
         f"Published {meta.file_name} (version_code={meta.version_code}, "
         f"version_name={meta.version_name}, file_size={meta.file_size}, "
         f"sha256={meta.sha256}) -> {dest_apk_path} (metadata: {latest_path})"
     )
+    if remote_apk_final:
+        summary += f" [remote: {args.ssh_target}:{remote_apk_final}]"
+    print(summary)
     return 0
 
 

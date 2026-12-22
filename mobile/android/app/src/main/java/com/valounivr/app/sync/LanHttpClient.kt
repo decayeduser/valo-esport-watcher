@@ -118,9 +118,23 @@ object LanHttpClient {
 
     private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
 
+    fun isTailscaleHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        val cleaned = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+        if (cleaned.endsWith(".ts.net")) return true
+        val match = IPV4_REGEX.matchEntire(cleaned) ?: return false
+        val a = match.groupValues[1].toIntOrNull() ?: return false
+        val b = match.groupValues[2].toIntOrNull() ?: return false
+        val c = match.groupValues[3].toIntOrNull() ?: return false
+        val d = match.groupValues[4].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return a == 100 && b in 64..127
+    }
+
     fun isPrivateLanHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
-        val cleaned = host.trim().lowercase(Locale.ROOT)
+        val cleaned = host.trim().trimEnd('.').lowercase(Locale.ROOT)
+        if (isTailscaleHost(cleaned)) return false
         if (cleaned.endsWith(".local")) return true
         val match = IPV4_REGEX.matchEntire(cleaned) ?: return false
         val a = match.groupValues[1].toIntOrNull() ?: return false
@@ -254,7 +268,33 @@ object LanHttpClient {
         val parsed = url.toHttpUrlOrNull()
         val host = parsed?.host ?: url
         val port = parsed?.port ?: 8742
-        val origin = if (parsed != null) "${parsed.scheme}://$host:$port" else url
+        val isDefaultPort =
+            (parsed?.scheme == "https" && port == 443) ||
+            (parsed?.scheme == "http" && port == 80)
+        val origin = when {
+            parsed == null -> url
+            isDefaultPort -> "${parsed.scheme}://$host"
+            else -> "${parsed.scheme}://$host:$port"
+        }
+
+        val remoteTailscale = isTailscaleHost(host) || parsed?.scheme == "https"
+        if (remoteTailscale) {
+            return when (error) {
+                is SocketTimeoutException ->
+                    "Timed out connecting to $origin. Verify Tailscale is connected on your phone and Raspberry Pi 5, and confirm the server is running."
+
+                is ConnectException ->
+                    "Connection refused at $origin. Verify the Valo Univr service and tailscale serve are running on your Raspberry Pi 5."
+
+                is NoRouteToHostException, is UnknownHostException ->
+                    "Cannot reach $host. Check that Tailscale is connected on this device and verify the Server URL."
+
+                else -> {
+                    val detail = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                    "Cannot reach $origin ($detail). Check that Tailscale is connected and the Valo Univr server is running."
+                }
+            }
+        }
 
         if (!wifiConnected && isPrivateLanHost(host)) {
             return "Phone is not connected to Wi-Fi. Connect to the same Wi-Fi network as your PC to reach $origin."

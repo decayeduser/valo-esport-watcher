@@ -199,7 +199,7 @@ def _mobile_transcode_cmd(ffmpeg: str, source_path: Path, mobile_tmp: Path) -> l
         "-c:v",
         "libx264",
         "-preset",
-        "fast",
+        "veryfast",
         "-crf",
         "24",
         "-pix_fmt",
@@ -398,7 +398,7 @@ class DownloadWorker:
 
         settings = self.repo.get_settings()
         max_height = _parse_pc_max_height(settings.get("pc_max_height"))
-        mobile_quality = settings.get("mobile_quality", "720p_mobile")
+        mobile_quality = settings.get("mobile_quality", "original")
         format_selector = (
             f"bestvideo[vcodec^=avc1][height<={max_height}]+bestaudio[acodec^=mp4a]"
             f"/best[height<={max_height}]/best"
@@ -510,9 +510,23 @@ class DownloadWorker:
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+        prebuilt_mobile_path: Path | None = None
+        if mobile_quality == "720p_mobile":
+            prebuilt_mobile_path = await self._download_native_720p_mobile_async(
+                map_id=map_id,
+                yt_dlp=yt_dlp,
+                ffmpeg=ffmpeg,
+                canonical_url=canonical_url,
+                section=section,
+            )
+
         try:
             return await self._finalize_media_file_async(
-                map_id, series_id, pc_path, mobile_quality
+                map_id,
+                series_id,
+                pc_path,
+                mobile_quality,
+                prebuilt_mobile_path=prebuilt_mobile_path,
             )
         except asyncio.CancelledError:
             raise
@@ -553,7 +567,7 @@ class DownloadWorker:
                 else:
                     shutil.copyfile(src, pc_tmp)
                 os.replace(pc_tmp, pc_path)
-            mobile_quality = self.repo.get_settings().get("mobile_quality", "720p_mobile")
+            mobile_quality = self.repo.get_settings().get("mobile_quality", "original")
             return self._finalize_media_file(map_id, series_id, pc_path, mobile_quality)
         except Exception as exc:
             pc_tmp.unlink(missing_ok=True)
@@ -717,12 +731,64 @@ class DownloadWorker:
             thumb_path=thumb_path,
         )
 
+    async def _download_native_720p_mobile_async(
+        self,
+        *,
+        map_id: str,
+        yt_dlp: str,
+        ffmpeg: str | None,
+        canonical_url: str,
+        section: str | None,
+    ) -> Path | None:
+        tmp_dir = self.paths.videos_dir / f".tmp-{map_id}-mobile"
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        output_template = str(tmp_dir / f"{map_id}_mobile.%(ext)s")
+        cmd = [
+            yt_dlp,
+            "--no-playlist",
+            "--newline",
+            "--format",
+            "bestvideo[vcodec^=avc1][height<=720]+bestaudio[acodec^=mp4a]/best[height<=720]/best",
+            "--merge-output-format",
+            "mp4",
+        ]
+        if ffmpeg is not None:
+            cmd.extend(["--ffmpeg-location", str(Path(ffmpeg).parent)])
+        node_bin = resolve_tool_path("node")
+        if node_bin is not None:
+            cmd.extend(
+                ["--js-runtimes", f"node:{node_bin}", "--remote-components", "ejs:github"]
+            )
+        if section is not None:
+            cmd.extend(["--download-sections", f"*{section}"])
+        cmd.extend(["-o", output_template, "--", canonical_url])
+
+        try:
+            returncode, _, _ = await _run_async_subprocess(cmd, timeout_sec=7200.0)
+            if returncode != 0:
+                return None
+            mp4_files = sorted(tmp_dir.glob("*.mp4"))
+            if not mp4_files:
+                return None
+            mobile_path = self.paths.videos_dir / f"{map_id}_mobile.mp4"
+            os.replace(mp4_files[0], mobile_path)
+            return mobile_path
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return None
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     async def _finalize_media_file_async(
         self,
         map_id: str,
         series_id: str,
         pc_path: Path,
         mobile_quality: str,
+        *,
+        prebuilt_mobile_path: Path | None = None,
     ) -> dict[str, Any]:
         del series_id
         self.repo.update_map_status(map_id, "processing", error_message=None)
@@ -741,7 +807,10 @@ class DownloadWorker:
 
         if mobile_quality == "720p_mobile":
             mobile_path = self.paths.videos_dir / f"{map_id}_mobile.mp4"
-            await self._transcode_mobile_720p_async(ffmpeg, pc_path, mobile_path)
+            if prebuilt_mobile_path is None or not prebuilt_mobile_path.is_file():
+                await self._transcode_mobile_720p_async(ffmpeg, pc_path, mobile_path)
+            else:
+                mobile_path = prebuilt_mobile_path
             mobile_file_name = mobile_path.name
             mobile_file_size = mobile_path.stat().st_size
             mobile_sha256 = await asyncio.to_thread(compute_sha256, mobile_path)

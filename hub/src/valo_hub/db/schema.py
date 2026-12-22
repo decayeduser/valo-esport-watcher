@@ -101,7 +101,7 @@ def default_settings() -> dict[str, str]:
     return {
         "pair_token": secrets.token_hex(16),
         "pair_pin": f"{secrets.randbelow(1_000_000):06d}",
-        "mobile_quality": "720p_mobile",
+        "mobile_quality": "original",
         "pc_max_height": "1080",
         "spoiler_shield_default": "true",
         "hide_duration_in_spoiler": "true",

@@ -2,6 +2,7 @@ import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 import type { PlatformAdapter } from "@/api/adapter";
 import { AdapterProvider } from "@/api/AdapterContext";
 import { AppShell } from "@/components/AppShell";
+import { RemoteAuthGate } from "@/components/RemoteAuthGate";
 import { FeedPage } from "@/pages/FeedPage";
 import { IngestPage } from "@/pages/IngestPage";
 import { SeriesPage } from "@/pages/SeriesPage";
@@ -34,7 +35,9 @@ export function App({ adapter }: AppProps) {
   return (
     <AdapterProvider adapter={adapter}>
       <HashRouter>
-        <AppRoutes />
+        <RemoteAuthGate>
+          <AppRoutes />
+        </RemoteAuthGate>
       </HashRouter>
     </AdapterProvider>
   );

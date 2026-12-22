@@ -377,6 +377,93 @@ describe("PcHttpAdapter", () => {
     await adapter.getHealth();
     expect(fetchMock.mock.calls[1][0]).toBe("http://127.0.0.1:8742/api/health");
   });
+
+  it("pairs with PIN, sends X-ValoUnivr-Token, appends media query token cross-origin only, and logs out", async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ token: "pi5-secret-tok", hub_name: "valo-pi5" }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: "ok",
+          version: "0.1.0",
+          hub_name: "valo-pi5",
+          yt_dlp_version: null,
+          ffmpeg_version: null,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+
+    const remote = new PcHttpAdapter("https://valo-pi.tail123.ts.net");
+    const paired = await remote.pairWithPin("482910");
+    expect(paired).toEqual({ token: "pi5-secret-tok", hub_name: "valo-pi5" });
+    expect(remote.getAuthToken()).toBe("pi5-secret-tok");
+
+    await remote.getHealth();
+    const healthInit = fetchMock.mock.calls[1][1] as RequestInit;
+    const hdrs = new Headers(healthInit.headers);
+    expect(hdrs.get("X-ValoUnivr-Token")).toBe("pi5-secret-tok");
+    expect(healthInit.credentials).toBe("include");
+
+    // Cross-origin media URLs include ?token=
+    expect(await remote.getVideoUrl("261220194821", "original")).toBe(
+      "https://valo-pi.tail123.ts.net/api/media/261220194821/video?variant=original&token=pi5-secret-tok",
+    );
+    expect(await remote.getThumbnailUrl("261220194821")).toBe(
+      "https://valo-pi.tail123.ts.net/api/media/261220194821/thumbnail?token=pi5-secret-tok",
+    );
+
+    // Same-origin media URLs omit ?token= (relies on HttpOnly cookie)
+    const sameOrigin = new PcHttpAdapter("");
+    sameOrigin.setAuthToken("pi5-secret-tok");
+    expect(await sameOrigin.getVideoUrl("261220194821", "original")).toBe(
+      "/api/media/261220194821/video?variant=original",
+    );
+    expect(await sameOrigin.getThumbnailUrl("261220194821")).toBe(
+      "/api/media/261220194821/thumbnail",
+    );
+
+    await remote.logout();
+    expect(remote.getAuthToken()).toBeNull();
+  });
+
+  it("clears stored token when switching servers, re-locks on 401, and prefers Electron IPC URL over stale localStorage", async () => {
+    const adapter = new PcHttpAdapter(undefined, fetchMock);
+    adapter.setCustomBaseUrl("https://server-a.tail123.ts.net");
+    adapter.setAuthToken("token-for-a");
+    expect(adapter.getAuthToken()).toBe("token-for-a");
+
+    // Switching to another server clears token to prevent cross-server credential leak
+    adapter.setCustomBaseUrl("https://server-b.tail123.ts.net");
+    expect(adapter.getAuthToken()).toBeNull();
+
+    // Mid-session 401 clears token and dispatches auth-changed event
+    adapter.setAuthToken("stale-rotated-token");
+    const authChanged = vi.fn();
+    window.addEventListener("valo-univr-auth-changed", authChanged);
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ detail: "Unauthorized" }, 401),
+    );
+    await expect(adapter.getFeed({ spoilerShield: true })).rejects.toMatchObject(
+      { status: 401 },
+    );
+    expect(adapter.getAuthToken()).toBeNull();
+    expect(authChanged).toHaveBeenCalledTimes(1);
+    window.removeEventListener("valo-univr-auth-changed", authChanged);
+
+    // Electron window.valoDesktop.getHubBaseUrl takes precedence over stale localStorage
+    window.valoDesktop = {
+      getHubBaseUrl: vi
+        .fn()
+        .mockResolvedValue("https://env-override.tail123.ts.net"),
+      pickLocalVideoFile: vi.fn().mockResolvedValue(null),
+      openDataFolder: vi.fn().mockResolvedValue(undefined),
+    };
+    const electronAdapter = new PcHttpAdapter(undefined, fetchMock);
+    expect(await electronAdapter.getCurrentBaseUrl()).toBe(
+      "https://env-override.tail123.ts.net",
+    );
+  });
 });
 
 describe("useAppStore", () => {

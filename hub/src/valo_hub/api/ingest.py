@@ -9,7 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 import httpx
 from pydantic import BaseModel, Field
 
-from valo_hub.api.auth import require_lan_or_local_auth, require_loopback_only
+from valo_hub.api.auth import (
+    is_effective_local_request,
+    is_server_mode,
+    require_lan_or_local_auth,
+)
 from valo_hub.db.repository import HubRepository
 from valo_hub.downloader.worker import DownloadWorker
 from valo_hub.downloader.youtube import (
@@ -629,7 +633,7 @@ async def commit_vlr_ingest(
     }
 
 
-@router.post("/local", dependencies=[Depends(require_loopback_only)])
+@router.post("/local")
 async def import_local_video(
     payload: LocalImportPayload,
     request: Request,
@@ -639,12 +643,33 @@ async def import_local_video(
 
     try:
         src = Path(payload.source_path).expanduser()
-        is_file = src.is_file()
+        resolved_src = src.resolve()
+        is_file = resolved_src.is_file()
     except (ValueError, OSError) as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid local video path: {exc}",
         ) from exc
+
+    if is_server_mode(request):
+        raw_import_dir = getattr(request.app.state, "import_dir", None)
+        if not raw_import_dir:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Local file import is disabled in server mode unless VALO_UNIVR_IMPORT_DIR is configured",
+            )
+        import_root = Path(raw_import_dir).expanduser().resolve()
+        if not resolved_src.is_relative_to(import_root):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Local file path must be inside the configured import directory",
+            )
+    elif not is_effective_local_request(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Endpoint is restricted to local loopback clients",
+        )
+
     if not is_file:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

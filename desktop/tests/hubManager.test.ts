@@ -17,6 +17,10 @@ import {
   isTrustedErrorSender,
   isTrustedUiSender,
 } from "../src/shellSecurity";
+import {
+  resolveRemoteServerUrl,
+  saveRemoteServerUrl,
+} from "../src/remoteConfig";
 
 const MOCK_SERVER_SCRIPT = `
 const fs = require("node:fs");
@@ -717,5 +721,58 @@ describe("buildErrorPageHtml", () => {
       .replace(/<style[\s\S]*?<\/style>/gi, "")
       .replace(/<[^>]+>/g, " ");
     expect(withoutDoctypeAndScripts).not.toContain("!");
+  });
+});
+
+describe("remoteConfig", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it("prioritizes VALO_UNIVR_REMOTE_URL over remote-server.json, validates schemes, and clears on null", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "valo-remote-cfg-"));
+    tempDirs.push(tmp);
+    const cfgPath = path.join(tmp, "remote-server.json");
+
+    expect(resolveRemoteServerUrl(cfgPath, {})).toBeNull();
+
+    // Persist a valid HTTPS Tailscale URL (trailing slash trimmed)
+    const saved = saveRemoteServerUrl(
+      cfgPath,
+      "https://valo-pi.tail123.ts.net/",
+    );
+    expect(saved).toBe("https://valo-pi.tail123.ts.net");
+    expect(resolveRemoteServerUrl(cfgPath, {})).toBe(
+      "https://valo-pi.tail123.ts.net",
+    );
+
+    // VALO_UNIVR_REMOTE_URL takes precedence over config file
+    expect(
+      resolveRemoteServerUrl(cfgPath, {
+        VALO_UNIVR_REMOTE_URL: "http://192.168.1.99:8742/",
+      }),
+    ).toBe("http://192.168.1.99:8742");
+
+    // Rejects unsafe schemes
+    expect(() => saveRemoteServerUrl(cfgPath, "file:///etc/passwd")).toThrow(
+      /http:\/\/ or https:\/\//i,
+    );
+    expect(() => saveRemoteServerUrl(cfgPath, "javascript:alert(1)")).toThrow(
+      /http:\/\/ or https:\/\//i,
+    );
+    expect(() =>
+      resolveRemoteServerUrl(cfgPath, {
+        VALO_UNIVR_REMOTE_URL: "file:///etc/passwd",
+      }),
+    ).toThrow(/http:\/\/ or https:\/\//i);
+
+    // Clearing removes config file and restores local mode
+    expect(saveRemoteServerUrl(cfgPath, null)).toBeNull();
+    expect(fs.existsSync(cfgPath)).toBe(false);
+    expect(resolveRemoteServerUrl(cfgPath, {})).toBeNull();
   });
 });
